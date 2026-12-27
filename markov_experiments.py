@@ -2,6 +2,7 @@
 
 export OPENBLAS_NUM_THREADS=1
 python markov_experiments.py rank order family jacobian longer   # около трёх минут
+python markov_experiments.py shared                       # около трёх минут, PROTOCOL_SHARED.md
 python markov_experiments.py grid                         # несколько минут, 4 процесса
 python markov_experiments.py verdict
 """
@@ -496,7 +497,10 @@ def svd_basis(A):
 def shared():
     tasks = [(k, v, s) for v in sorted(SV, key=lambda v: "long" not in v) for k in ("sum2", "pdfa")
              for s in range(6)]
-    rows = pmap(shared_task, tasks)
+    plot_shared(pmap(shared_task, tasks))
+
+
+def plot_shared(rows):
     fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.7))
     for a, k in zip(ax, ("sum2", "pdfa")):
         g = lambda v, key="R": np.array([x[key] for x in rows if x["kind"] == k and x["var"] == v])
@@ -515,9 +519,12 @@ def shared():
             m = np.median(y)
             a.errorbar(g(v, "params")[0], m, [[m - y.min()], [y.max() - m]], fmt=mk, ms=7, color=c,
                        elinewidth=1, label=lab)
-        a.set(xscale="log", yscale="log", xlabel="параметров на M и W_V", title=NAMES[k])
+        a.set(xscale="log", yscale="log", xlabel="параметров на M и W_V", title=NAMES[k], ylim=(0.1, 1.0))
+        a.set_xticks([300, 600, 1200, 2400, 4800, 9600], [300, 600, 1200, 2400, 4800, 9600])
+        a.set_yticks([0.1, 0.2, 0.3, 0.5, 1], [0.1, 0.2, 0.3, 0.5, 1])
+        a.minorticks_off()
     ax[0].set_ylabel("R (медиана и размах, 6 зёрен)")
-    ax[1].legend(fontsize=8.5)
+    ax[0].legend(fontsize=8, loc="lower left")
     save("d8_shared", fig, rows)
     out = {}
     for k in ("sum2", "pdfa"):
