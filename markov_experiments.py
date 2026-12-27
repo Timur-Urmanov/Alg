@@ -261,6 +261,14 @@ def family():
         Ms = np.array([m[0]["M"][0] for m in mem], float)
         rng = np.random.default_rng([92, s])
         Z = np.array([orth(rng, 32, 32) @ M @ orth(rng, 32, 32) for M in Ms])
+        # после просмотра: строгий контроль — повороты отдельно внутри span(phi) и дополнения
+        Q = np.linalg.qr(mem[0][0]["phi"].T.astype(float), mode="complete")[0]
+        def inner():
+            O = np.zeros((32, 32))
+            O[:16, :16], O[16:, 16:] = orth(rng, 16, 16), orth(rng, 16, 16)
+            return Q @ O @ Q.T
+        Y = np.array([inner() @ M @ inner() for M in Ms])
+        share = float(np.linalg.norm(Q[:, :16].T @ Ms @ Q[:, :16])**2 / np.linalg.norm(Ms)**2)
         ev = lambda Hs: float(np.median([score(predictor({**m[0], "M": H[None]}, m[3][2]), *m[3][:2]) / m[2]
                                          for m, H in zip(mem, Hs)]))
         for r in FR:
@@ -268,6 +276,8 @@ def family():
             z = fit_shared_subspace(Z, r, subtract_identity=False)
             sv = independent_svd(Ms, r)
             rows.append(dict(kind=k, seed=s, r=r, err=f.rel_error, null=z.rel_error,
+                             null_span=fit_shared_subspace(Y, r, subtract_identity=False).rel_error,
+                             span_share=share,
                              svd=float(np.linalg.norm(Ms - sv) / np.linalg.norm(Ms)),
                              R_shared=ev(f.U @ f.C @ f.V.T), R_svd=ev(sv), R_full=ev(Ms), R_zero=ev(0 * Ms),
                              p_shared=2 * 32 * r + 8 * r * r, p_svd=2 * 32 * r * 8))
@@ -275,6 +285,7 @@ def family():
     med = lambda k, key: np.median([[x[key] for x in rows if x["kind"] == k and x["r"] == r] for r in FR], 1)
     for j, k in enumerate(("m1", "lag2")):
         for key, c, lab in (("err", BLUE, "общие U, V"), ("null", ORANGE, "контроль: повороты"),
+                            ("null_span", YELLOW, "повороты внутри span φ*"),
                             ("svd", AQUA, "отдельное SVD")):
             ax[2 * j].plot(FR, med(k, key), "-o", ms=5, color=c, label=lab)
         ax[2 * j].set(ylim=(0, 1.03), xlabel="ранг r", ylabel="отн. ошибка {Mᵢ}", title=f"{NAMES[k]}: матрицы")
@@ -327,7 +338,7 @@ def jac_task(a):
     o["comp"], o["violations"], o["bound"], o["coh"] = [], 0, [], []
     bases = [(r, *(lambda f: (f.U, f.V))(fit_shared_subspace(fam, r, subtract_identity=False, max_iter=100)))
              for r in JR]
-    if net == "tied_lr":                                     # базисы из весов, без подбора (теорема 8)
+    if net == "tied_lr":                                     # базисы из весов, без подбора (теорема 7)
         bases.append(("exact", np.linalg.qr(p["R"][0].astype(float))[0],
                       np.linalg.qr(np.hstack([p["Lt"][0].T, p["U"][0], p["V"][0]]).astype(float))[0]))
     for r, Uo, Vo in bases:
@@ -438,7 +449,7 @@ def verdict():
                      pos_below_bound=[sum(x["kl3"] < x["bound3"] for x in o if x["var"] == "sin" and x["kind"] == k) for k in ("lag2", "sum2")])
     f = load("d4_family")
     out["G7"] = {k: {str(rr): {key: float(np.median([x[key] for x in f if x["kind"] == k and x["r"] == rr]))
-                               for key in ("err", "null", "svd", "R_shared", "R_svd", "R_full", "R_zero")} for rr in FR} for k in ("m1", "lag2")}
+                               for key in ("err", "null", "null_span", "span_share", "svd", "R_shared", "R_svd", "R_full", "R_zero")} for rr in FR} for k in ("m1", "lag2")}
     j = load("d5_jacobian")
     out["G8"] = {}
     for net in NETS:
