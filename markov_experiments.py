@@ -3,7 +3,7 @@
 export OPENBLAS_NUM_THREADS=1
 python markov_experiments.py rank order family jacobian longer   # около трёх минут
 python markov_experiments.py shared                       # около трёх минут, PROTOCOL_SHARED.md
-python markov_experiments.py own                          # около трёх минут, PROTOCOL_OWN.md
+python markov_experiments.py own                          # около полутора минут, PROTOCOL_OWN.md
 python markov_experiments.py grid                         # несколько минут, 4 процесса
 python markov_experiments.py verdict
 """
@@ -633,9 +633,9 @@ def plot_own(rows):
     get = lambda k, v, f: np.array([f(x) for x in rows if x["kind"] == k and x["var"] == v])
     R = lambda k, v: get(k, v, lambda x: x["R"])
     wd = ["own1", *[f"own1_wd{w}" for w in (1, 3, 10, 30)]]
-    show = (("shared4", BLUE, "общие r=4\n4 × 12"), ("shared8", BLUE, "общие r=8\n8 × 24"),
-            ("own1", VIOLET, "общие 4 + 1\n8 × 24"), ("separate2", AQUA, "свои r=2\n8 × 24"),
-            ("own2", VIOLET, "общие 4 + 2\n12 × 32"), ("separate4", AQUA, "свои r=4\n16 × 32"), ("untied", INK, "полные\n—"))
+    show = (("shared4", BLUE, "общие\nr=4\n4 × 12"), ("shared8", BLUE, "общие\nr=8\n8 × 24"),
+            ("own1", VIOLET, "общие\n4 + 1\n8 × 24"), ("separate2", AQUA, "свои\nr=2\n8 × 24"),
+            ("own2", VIOLET, "общие\n4 + 2\n12 × 32"), ("separate4", AQUA, "свои\nr=4\n16 × 32"), ("untied", INK, "полные"))
     for j, (k, mk) in enumerate((("sum2", "o"), ("gen2", "s"))):
         for i, (v, c, _) in enumerate(show):
             y, x0 = R(k, v), i + (j - 0.5) * 0.36
