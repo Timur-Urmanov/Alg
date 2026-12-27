@@ -1,0 +1,464 @@
+"""Эксперименты к MARKOV.md по протоколу PROTOCOL_MARKOV.md.
+
+export OPENBLAS_NUM_THREADS=1
+python markov_experiments.py rank order family jacobian   # около двух минут
+python markov_experiments.py grid                         # несколько минут, 4 процесса
+python markov_experiments.py verdict
+"""
+import itertools
+import json
+import os
+import sys
+import time
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+import numpy as np
+
+import context_model as cm
+import sources as src
+from comp_experiments import pmap
+from composition import circ, orth, spec_norm, window_bound
+from experiments import AQUA, BLUE, INK, MUTED, ORANGE, RAMP, plt, save
+from shared_subspace import fit_shared_subspace, independent_svd
+
+VIOLET, YELLOW = "#6a4ce2", "#f2a600"
+STEPS, LR = 600, 2e-2
+SPLIT = (1024, 256, 256)
+
+
+def data(kind, q, T, seed):
+    rng = np.random.default_rng([81, src.KINDS.index(kind), q, T, seed])
+    s = src.Source(kind, q, rng)
+    return s, rng, [s.sample(N, T, rng) for N in SPLIT]
+
+
+def predictor(p, psi=None, layers=0):
+    return lambda Z: np.exp(cm.log_softmax(cm.forward(p, Z, psi, layers)[0].astype(float)))
+
+
+def score(pred, X, F):
+    return float(src.kl(F, pred(X))[:, 1:].mean())
+
+
+def unigram(X, q):
+    return src.markov(X, q, 0, 0.1)[0]
+
+
+# --- сетка ------------------------------------------------------------------------------
+
+def grid_task(a):
+    kind, q, d, T, seed = a
+    _, rng, ((X, _), (Xv, _), (Xt, Ft)) = data(kind, q, T, seed)
+    psi, rows = cm.sinusoid(T, d), []
+
+    def add(name, pred, params):
+        rows.append(dict(kind=kind, q=q, d=d, T=T, seed=seed, model=name, params=params,
+                         val=src.nll(pred, Xv), kl=score(pred, Xt, Ft)))
+    for name, ps in (("att", None), ("att+pos", psi)):
+        p = cm.train(cm.init(q, d, rng), X, rng, psi=ps, steps=STEPS, lr=LR)
+        add(name, predictor(p, ps), cm.n_params(p))
+    for k in (0, 1, 2):
+        fits = [src.markov(X, q, k, dl) for dl in (0.01, 0.1, 1.0)]
+        best = min(fits, key=lambda f: src.nll(f[0], Xv))
+        add(f"markov{k}", *best)
+    add("mtd", *src.mtd(X, q))
+    for S in sorted({4, q}):
+        add(f"hmm{'q' if S == q else S}", *src.hmm(X, q, S, rng))
+    return rows
+
+
+def grid():
+    base = list(itertools.product((32, 16, 8), (64, 32, 16), (64, 32, 16)))
+    tasks = [(k, *c, 0) for c in base for k in src.KINDS]
+    tasks += [(k, 16, 32, 32, s) for s in range(1, 5) for k in src.KINDS]
+    rows = [x for t in pmap(grid_task, tasks) for x in t]
+    with open("results/d1_grid.json", "w") as fh:
+        json.dump(rows, fh)
+    plot_grid()
+
+
+def cells(rows):
+    out = {}
+    for x in rows:
+        out.setdefault((x["kind"], x["q"], x["d"], x["T"], x["seed"]), {})[x["model"]] = x
+    return out
+
+
+def best_pair(c):
+    """(лучший вариант оператора, лучшая классическая) по проверочной выборке."""
+    att = min((c["att"], c["att+pos"]), key=lambda x: x["val"])
+    cl = min((x for n, x in c.items() if n[:3] != "att" and x["params"] <= att["params"]),
+             key=lambda x: x["val"])
+    return att, cl
+
+
+NAMES = {"iid": "iid", "m1": "m1: порядок 1", "lag2": "lag2: xᵢ₋₁", "sum2": "sum2: xᵢ₋₁+xᵢ",
+         "pdfa": "автомат"}
+MODELS = (("att", ORANGE, "оператор"), ("att+pos", BLUE, "оператор + позиции"),
+          ("markov1", "#9c9c9c", "Марков 1"), ("markov2", INK, "Марков 2"), ("mtd", AQUA, "MTD"),
+          ("hmmq", VIOLET, "HMM, q состояний"))
+
+
+def plot_grid():
+    c = cells(json.load(open("results/d1_grid.json")))
+    fig, ax = plt.subplots(1, 4, figsize=(14, 4.4), sharey=True)
+    for a, k in zip(ax, src.KINDS[1:]):
+        for j, (m, col, lab) in enumerate(MODELS):
+            v = [x[m]["kl"] / x["markov0"]["kl"] for key, x in c.items() if key[0] == k]
+            a.plot(j + np.linspace(-0.25, 0.25, len(v)), sorted(v), ".", ms=5, color=col, alpha=0.7)
+            a.plot([j - 0.33, j + 0.33], [np.median(v)] * 2, color=col, lw=2.5, label=lab)
+        a.axhline(1, color=MUTED, lw=1)
+        a.set(yscale="log", title=NAMES[k], xticks=[])
+        a.grid(axis="x", visible=False)
+    ax[0].set_ylabel("R = KL / KL униграммы")
+    fig.legend(*ax[0].get_legend_handles_labels(), loc="lower center", ncol=6, fontsize=9)
+    fig.subplots_adjust(bottom=0.12)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.savefig("figures/d1_grid.png")
+    plt.close(fig)
+
+
+# --- ранг M -------------------------------------------------------------------------------
+
+RANKS = (1, 2, 4, 8, 16, 32)
+
+
+def rank_task(a):
+    kind, seed = a
+    q, d, T = 16, 32, 32
+    _, rng, ((X, _), _, (Xt, Ft)) = data(kind, q, T, 100 + seed)
+    psi = None if kind == "m1" else cm.sinusoid(T, d)
+    base, out = score(unigram(X, q), Xt, Ft), []
+    for r in (*RANKS, None):
+        p = cm.train(cm.init(q, d, rng, rank=r), X, rng, psi=psi, steps=STEPS, lr=LR)
+        out.append(dict(kind=kind, seed=seed, rank=r or "full", how="trained",
+                        kl=score(predictor(p, psi), Xt, Ft), base=base))
+    for r in RANKS:                                         # усечение обученной полной M
+        t = {**p, "M": independent_svd(p["M"], r)}
+        out.append(dict(kind=kind, seed=seed, rank=r, how="truncated",
+                        kl=score(predictor(t, psi), Xt, Ft), base=base))
+    return out
+
+
+def circle(q, beta):
+    """Конструкция ранга 2 из теоремы 3: веса сосредоточены на текущем символе."""
+    t = 2 * np.pi * np.arange(q) / q
+    S = beta * np.cos(t[:, None] - t[None])
+    return S
+
+
+def rank():
+    rows = [x for t in pmap(rank_task, itertools.product(("m1", "lag2", "pdfa"), range(4))) for x in t]
+    fig, ax = plt.subplots(1, 4, figsize=(15, 4), gridspec_kw={"width_ratios": [1, 1, 1, 1.1]})
+    for a, k in zip(ax, ("m1", "lag2", "pdfa")):
+        for how, c, lab in (("trained", BLUE, "M = UCVᵀ, обучена"), ("truncated", ORANGE, "усечение полной M")):
+            y = np.array([[x["kl"] / x["base"] for x in rows if x["kind"] == k and x["rank"] == r
+                           and x["how"] == how] for r in RANKS])
+            a.loglog(RANKS, np.median(y, 1), "-o", ms=5, color=c, label=lab)
+            a.fill_between(RANKS, y.min(1), y.max(1), color=c, alpha=0.15, lw=0)
+        f = np.median([x["kl"] / x["base"] for x in rows if x["kind"] == k and x["rank"] == "full"])
+        a.axhline(f, color=MUTED, lw=1, label="полная M")
+        a.set_xticks(RANKS, RANKS)
+        a.set(xlabel="ранг M", title=NAMES[k] + ("" if k == "m1" else ", с позициями"))
+    ax[0].set_ylabel("R = KL / KL униграммы")
+    ax[0].legend(fontsize=8.5)
+    out = {"rows": rows, "circle": {}}
+    betas = np.geomspace(1, 3000, 40)
+    rng = np.random.default_rng(0)
+    for q, c in zip((8, 16, 32), RAMP):
+        P = src.rows(rng, q, q)
+        X = src.Source.__new__(src.Source)
+        X.kind, X.q, X.P = "m1", q, P
+        Z, F = X.sample(200, 32, rng)
+        n = np.cumsum(np.eye(q)[Z], 1)                      # счётчики символов в префиксе
+        ks = []
+        for b in betas:
+            w = n * np.exp(circle(q, b)[Z] - b)
+            w /= w.sum(-1, keepdims=True)
+            ks.append(src.kl(F, np.exp(cm.log_softmax(w @ np.log(P))))[:, 1:].mean())
+        out["circle"][q] = ks
+        ax[3].loglog(betas, np.maximum(ks, 1e-14), color=c, label=f"q = {q}")
+    ax[3].set(xlabel="масштаб β", ylabel="KL", ylim=(1e-12, 10), title="Конструкция ранга 2 (теорема 3)")
+    ax[3].legend(fontsize=8.5)
+    out["betas"] = betas.tolist()
+    save("d2_rank", fig, out)
+
+
+# --- порядок элементов ----------------------------------------------------------------------
+
+VARIANTS = {"none": "без позиций", "sin": "синусоида", "random": "случайные ψ", "shuffled": "K2: ψ перемешаны",
+            "time": "K3: время перемешано"}
+
+
+def order_task(a):
+    kind, var, seed = a
+    q, d, T = 8, 32, 32
+    s, rng, ((X, _), _, (Xt, Ft)) = data(kind, q, T, 200 + seed)
+    base = score(unigram(X, q), Xt, Ft)
+    psi = None if var == "none" else cm.sinusoid(T, d)
+    if var == "random":
+        psi = rng.standard_normal((T, d)) / np.sqrt(2)
+    if var == "time":
+        X = np.take_along_axis(X, np.argsort(rng.random(X.shape), 1), 1)
+    p = cm.train(cm.init(q, d, rng), X, rng, psi=psi, steps=STEPS, lr=LR, shuffle_pos=var == "shuffled")
+    pred = predictor(p, psi)
+    bound, Z, w, F = src.symmetric_bound(s)
+    return dict(kind=kind, var=var, seed=seed, R=score(pred, Xt, Ft) / base, bound3=bound,
+                kl3=float(np.sum(w * src.kl(F, pred(Z)[:, -1]))) if var == "none" else
+                float(np.sum(w * src.kl(F, predictor(p, psi[:3])(Z)[:, -1]))))
+
+
+def order():
+    rows = pmap(order_task, itertools.product(("lag2", "sum2"), VARIANTS, range(4)))
+    fig, ax = plt.subplots(1, 2, figsize=(11.5, 4.3))
+    x = np.arange(len(VARIANTS))
+    for j, (k, c) in enumerate((("lag2", BLUE), ("sum2", ORANGE))):
+        for i, v in enumerate(VARIANTS):
+            y = [r["R"] for r in rows if r["kind"] == k and r["var"] == v]
+            ax[0].plot([i + (j - 0.5) * 0.25] * len(y), y, "o", ms=6, color=c, alpha=0.8,
+                       label=NAMES[k] if i == 0 else None)
+    ax[0].axhline(1, color=MUTED, lw=1)
+    ax[0].set_xticks(x, [v.replace(": ", ":\n") for v in VARIANTS.values()], fontsize=8.5)
+    ax[0].grid(axis="x", visible=False)
+    ax[0].set(ylabel="R = KL / KL униграммы", yscale="log", title="Роль позиционного отображения")
+    ax[0].legend(fontsize=8.5)
+    for v, c, lab in (("none", ORANGE, "без позиций"), ("sin", BLUE, "синусоида")):
+        for k, mk in (("lag2", "o"), ("sum2", "s")):
+            y = [(r["bound3"], r["kl3"]) for r in rows if r["kind"] == k and r["var"] == v]
+            ax[1].plot(*zip(*y), mk, ms=7, color=c, label=f"{lab}, {k}")
+    lim = [0, 1.15 * max(max(r["kl3"], r["bound3"]) for r in rows if r["var"] in ("none", "sin"))]
+    ax[1].plot(lim, lim, color=INK, lw=1, ls=":")
+    ax[1].set(xlabel="точная граница для симметричных моделей", ylabel="KL модели при i = 3",
+              xlim=lim, ylim=lim, title="Ниже пунктира симметричная модель быть не может")
+    ax[1].legend(fontsize=8.5)
+    save("d3_order", fig, rows)
+
+
+# --- семейство {M_i} с общими phi ------------------------------------------------------------
+
+FR = (1, 2, 4, 8, 16, 24)
+
+
+def member_task(a):
+    kind, seed, t = a
+    q, d, T = 16, 32, 32
+    rs = np.random.default_rng([91, seed])
+    phi = rs.standard_normal((q, d)).astype(np.float32)      # общие для всех 8 задач
+    _, rng, ((X, _), _, (Xt, Ft)) = data(kind, q, T, 300 + 10 * seed + t)
+    psi = None if kind == "m1" else cm.sinusoid(T, d)
+    p = cm.init(q, d, rng)
+    p["phi"], p["M"] = phi, 0 * p["M"]
+    p = cm.train(p, X, rng, psi=psi, steps=STEPS, lr=LR, freeze=("phi",))
+    return p, score(predictor(p, psi), Xt, Ft), score(unigram(X, q), Xt, Ft), (Xt, Ft, psi)
+
+
+def family():
+    groups = list(itertools.product(("m1", "lag2"), range(3)))
+    res = pmap(member_task, [(k, s, t) for k, s in groups for t in range(8)])
+    rows = []
+    for g, (k, s) in enumerate(groups):
+        mem = res[8 * g: 8 * g + 8]
+        Ms = np.array([m[0]["M"][0] for m in mem], float)
+        rng = np.random.default_rng([92, s])
+        Z = np.array([orth(rng, 32, 32) @ M @ orth(rng, 32, 32) for M in Ms])
+        ev = lambda Hs: float(np.median([score(predictor({**m[0], "M": H[None]}, m[3][2]), *m[3][:2]) / m[2]
+                                         for m, H in zip(mem, Hs)]))
+        for r in FR:
+            f = fit_shared_subspace(Ms, r, subtract_identity=False)
+            z = fit_shared_subspace(Z, r, subtract_identity=False)
+            sv = independent_svd(Ms, r)
+            rows.append(dict(kind=k, seed=s, r=r, err=f.rel_error, null=z.rel_error,
+                             svd=float(np.linalg.norm(Ms - sv) / np.linalg.norm(Ms)),
+                             R_shared=ev(f.U @ f.C @ f.V.T), R_svd=ev(sv), R_full=ev(Ms), R_zero=ev(0 * Ms),
+                             p_shared=2 * 32 * r + 8 * r * r, p_svd=2 * 32 * r * 8))
+    fig, ax = plt.subplots(1, 4, figsize=(15, 4))
+    med = lambda k, key: np.median([[x[key] for x in rows if x["kind"] == k and x["r"] == r] for r in FR], 1)
+    for j, k in enumerate(("m1", "lag2")):
+        for key, c, lab in (("err", BLUE, "общие U, V"), ("null", ORANGE, "контроль: повороты"),
+                            ("svd", AQUA, "отдельное SVD")):
+            ax[2 * j].plot(FR, med(k, key), "-o", ms=5, color=c, label=lab)
+        ax[2 * j].set(ylim=(0, 1.03), xlabel="ранг r", ylabel="отн. ошибка {Mᵢ}", title=f"{NAMES[k]}: матрицы")
+        for key, pk, c, lab in (("R_shared", "p_shared", BLUE, "общие U, V"), ("R_svd", "p_svd", AQUA, "отдельное SVD")):
+            ax[2 * j + 1].loglog(med(k, pk), med(k, key), "-o", ms=5, color=c, label=lab)
+        ax[2 * j + 1].axhline(med(k, "R_full")[0], color=MUTED, lw=1, label="полные Mᵢ")
+        ax[2 * j + 1].axhline(med(k, "R_zero")[0], color=INK, lw=1, ls=":", label="M = 0")
+        ax[2 * j + 1].set(xlabel="параметров на 8 матриц M", ylabel="R", title=f"{NAMES[k]}: вероятности")
+    ax[0].legend(fontsize=8.5)
+    ax[1].legend(fontsize=8.5)
+    save("d4_family", fig, rows)
+
+
+# --- якобианы остаточной сети -----------------------------------------------------------------
+
+JR = (1, 2, 4, 8, 12, 16, 24)
+NETS = {"untied": dict(), "tied": dict(tied=True), "tied_lr": dict(tied=True, rank=4, value_rank=4),
+        "untrained": dict()}
+NET_NAMES = {"untied": "разные слои", "tied": "общие слои", "tied_lr": "общие, ранг 4",
+             "untrained": "K5: без обучения"}
+
+
+def jac_task(a):
+    net, seed = a
+    q, d, T, L = 8, 32, 16, 4
+    _, rng, ((X, _), _, (Xt, Ft)) = data("sum2", q, T, 400 + seed)
+    psi = cm.sinusoid(T, d)
+    p = cm.init(q, d, rng, layers=L, **NETS[net])
+    if net != "untrained":
+        p = cm.train(p, X, rng, psi=psi, layers=L, steps=STEPS, lr=LR)
+    p = {k: v.astype(float) for k, v in p.items()}           # иначе ранг M и W_V точен лишь до 1e-7
+    o = dict(net=net, seed=seed, R=score(predictor(p, psi, L), Xt, Ft) / score(unigram(X, q), Xt, Ft))
+    n = T * d
+    I, tri = np.eye(n), np.tril_indices(T)
+    As = [cm.network_jacobians(p, x, psi, L) for x in Xt[:16]]           # 8 для подбора, 8 новых
+    blk = lambda A: (A - I).reshape(T, d, T, d).transpose(0, 2, 1, 3)[tri]
+    fam = np.concatenate([blk(A) for As_ in As[:8] for A in As_])
+    fam = fam[rng.permutation(len(fam))[:1500]]
+    # семейство 1: блоки «выход последней позиции по её входу», I + B
+    last = np.array([(A - I)[-d:, -d:] for As_ in As for A in As_])
+    rot = lambda F: np.array([orth(rng, d, d) @ B @ orth(rng, d, d) for B in F])
+    err = lambda F, r: fit_shared_subspace(F, r, subtract_identity=False, max_iter=100).rel_error
+    o["last"] = [err(last, r) for r in JR]
+    o["last_null"] = [err(rot(last), r) for r in JR]
+    o["last_svd"] = [float(np.linalg.norm(last - independent_svd(last, r)) / np.linalg.norm(last)) for r in JR]
+    # семейство 2: полные операторы Td x Td, базисы I (x) U, I (x) V, проверка на новых контекстах
+    P = [np.linalg.multi_dot(A[::-1]) for A in As[8:]]
+    nP = [spec_norm(x) for x in P]
+    o["trivial"] = float(np.median([spec_norm(x - I) / m for x, m in zip(P, nP)]))
+    o["comp"], o["violations"], o["bound"], o["coh"] = [], 0, [], []
+    bases = [(r, *(lambda f: (f.U, f.V))(fit_shared_subspace(fam, r, subtract_identity=False, max_iter=100)))
+             for r in JR]
+    if net == "tied_lr":                                     # базисы из весов, без подбора (теорема 8)
+        bases.append(("exact", np.linalg.qr(p["R"][0].astype(float))[0],
+                      np.linalg.qr(np.hstack([p["Lt"][0].T, p["U"][0], p["V"][0]]).astype(float))[0]))
+    for r, Uo, Vo in bases:
+        U, V = np.kron(np.eye(T), Uo), np.kron(np.eye(T), Vo)
+        G, es, bd, co = V.T @ U, [], [], []
+        for c, (A, Pm, m) in enumerate(zip(As[8:], P, nP)):
+            Cs = [U.T @ (B - I) @ V for B in A]
+            D = np.zeros((U.shape[1], V.shape[1]))
+            for C in Cs:
+                D = circ(C, D, G)
+            X_ = spec_norm(Pm - I - U @ D @ V.T)
+            es.append(X_ / m)
+            if c >= 3:                                       # оценка дорогая: 3 контекста из 8
+                continue
+            Ms = [I + U @ C @ V.T for C in Cs]
+            Es = [B - M for B, M in zip(A, Ms)]
+            K = max(spec_norm(np.linalg.multi_dot(Ms[i:j][::-1]) if j - i > 1 else Ms[i])
+                    for i in range(L) for j in range(i + 1, L + 1))
+            b = K * (np.prod([1 + K * spec_norm(E) for E in Es]) - 1)
+            o["violations"] += int(X_ > b * (1 + 1e-9) + 1e-9)
+            bd.append(b / max(X_, 1e-300))
+            co.append(np.linalg.norm(sum(Es)) / max(np.sqrt(sum(np.sum(E**2) for E in Es)), 1e-300))
+        if r == "exact":
+            o["exact"] = float(max(es))
+        else:
+            o["comp"].append(float(np.median(es)))
+            o["bound"].append(float(np.median(bd)))
+            o["coh"].append(float(np.median(co)))
+    # спектр, ненормальность, некоммутативность, геометрия G
+    f8 = bases[JR.index(8)]
+    o["sigma_min_G"] = float(np.linalg.svd(f8[2].T @ f8[1], compute_uv=False)[-1])
+    st = dict(rho=[], norm=[], henrici=[], comm=[], comm_null=[], rhoP=[], normP=nP)
+    for A, Pm in zip(As[8:], P):
+        # блочно-нижнетреугольная: спектр — объединение спектров диагональных блоков
+        rb = lambda M: max(np.abs(np.linalg.eigvals(M[i*d:i*d+d, i*d:i*d+d])).max() for i in range(T))
+        st["rho"] += [rb(B) for B in A]
+        st["norm"] += [spec_norm(B) for B in A]
+        st["rhoP"].append(rb(Pm))
+        N = A - I
+        st["henrici"] += [np.linalg.norm(B @ B.T - B.T @ B) / np.linalg.norm(B)**2 for B in N]
+        com = lambda F, H: np.linalg.norm(F @ H - H @ F) / (np.linalg.norm(F) * np.linalg.norm(H))
+        st["comm"] += [com(N[i], N[i + 1]) for i in range(L - 1)]
+        t = np.kron(np.eye(T), orth(rng, d, d))
+        st["comm_null"] += [com(N[i], t @ N[i + 1] @ t.T) for i in range(L - 1)]
+    o["stats"] = {k: [float(np.median(v)), float(np.max(v))] for k, v in st.items()}
+    return o
+
+
+def jacobian():
+    res = pmap(jac_task, itertools.product(NETS, range(3)))
+    fig, ax = plt.subplots(2, 4, figsize=(15, 7.4), sharex=True)
+    for j, net in enumerate(NETS):
+        v = [x for x in res if x["net"] == net]
+        for key, c, lab in (("last", BLUE, "общие U, V"), ("last_null", ORANGE, "контроль: повороты"),
+                            ("last_svd", AQUA, "отдельное SVD")):
+            y = np.array([x[key] for x in v])
+            ax[0, j].plot(JR, np.median(y, 0), "-o", ms=5, color=c, label=lab)
+            ax[0, j].fill_between(JR, y.min(0), y.max(0), color=c, alpha=0.15, lw=0)
+        ax[0, j].set(ylim=(0, 1.03), title=f"{NET_NAMES[net]}: R = {np.median([x['R'] for x in v]):.2f}")
+        y = np.array([x["comp"] for x in v])
+        ax[1, j].semilogy(JR, np.median(y, 0), "-o", ms=5, color=BLUE, label="композиция 4 слоёв")
+        ax[1, j].fill_between(JR, y.min(0), y.max(0), color=BLUE, alpha=0.15, lw=0)
+        ax[1, j].axhline(np.median([x["trivial"] for x in v]), color=MUTED, lw=1, label="P ≈ I")
+        ax[1, j].axhline(1e-2, color=INK, lw=1, ls=":", label="порог 10⁻²")
+        ax[1, j].set(xlabel="ранг r на позицию (из 32)", ylim=(1e-8, 3))
+    ax[0, 0].set_ylabel("ошибка семейства якобианов")
+    ax[1, 0].set_ylabel("отн. ошибка композиции")
+    ax[0, 0].legend(fontsize=8.5)
+    ax[1, 0].legend(fontsize=8.5, loc="lower left")
+    save("d5_jacobian", fig, res)
+
+
+# --- сводка ---------------------------------------------------------------------------------
+
+def verdict():
+    load = lambda n: json.load(open(f"results/{n}.json"))
+    c = cells(load("d1_grid"))
+    of = lambda k: [x for key, x in c.items() if key[0] == k]
+    R = lambda k, m: np.array([x[m]["kl"] / x["markov0"]["kl"] for x in of(k)])
+    out = {"median_R": {k: {m: float(np.median(R(k, m))) for m in ("att", "att+pos", "markov1", "markov2",
+                                                                    "mtd", "hmm4" , "hmmq")} for k in src.KINDS}}
+    out["G1"] = [float(np.mean(R("m1", "att") <= 0.05)), float(R("m1", "att").max())]
+    out["G2"] = [float(np.mean(R("lag2", "att") >= 0.5)),
+                 float(np.mean(R("lag2", "att+pos") <= 0.5 * R("lag2", "att")))]
+    out["G3"] = [float(np.mean(R("sum2", "att+pos") >= 0.5)), float(R("sum2", "att+pos").min())]
+    out["G4"] = {}
+    for k in src.KINDS:
+        pr = [best_pair(x) for x in of(k)]
+        q = np.array([a["kl"] / b["kl"] for a, b in pr])
+        names = [b["model"] for _, b in pr]
+        out["G4"][k] = dict(win=float(np.mean(q <= 0.8)), lose=float(np.mean(q >= 1.25)),
+                            median_ratio=float(np.median(q)), range=[float(q.min()), float(q.max())],
+                            rival={n: names.count(n) for n in set(names)})
+    out["ref_cell"] = {k: {m: [float(np.median(v)), float(min(v)), float(max(v))] for m in ("att", "att+pos", "markov1", "markov2", "mtd", "hmmq")
+                           for v in [[x[m]["kl"] / x["markov0"]["kl"] for key, x in c.items()
+                                      if key[:4] == (k, 16, 32, 32)]]} for k in src.KINDS[1:]}
+    r = load("d2_rank")["rows"]
+    out["G5"] = {k: {how: {str(x): float(np.median([y["kl"] / y["base"] for y in r if y["kind"] == k and y["how"] == how
+                                                    and y["rank"] == x])) for x in (*RANKS, "full")
+                           if how == "trained" or x != "full"} for how in ("trained", "truncated")}
+                 for k in ("m1", "lag2", "pdfa")}
+    o = load("d3_order")
+    out["order_R"] = {k: {v: [float(f([x["R"] for x in o if x["kind"] == k and x["var"] == v])) for f in (np.median, min, max)]
+                          for v in VARIANTS} for k in ("lag2", "sum2")}
+    s = [x for x in o if x["var"] == "none"]
+    out["G6"] = dict(violations=sum(x["kl3"] < x["bound3"] - 1e-9 for x in s), cases=len(s),
+                     ratio=[float(f([x["kl3"] / x["bound3"] for x in s])) for f in (min, np.median, max)],
+                     pos_below_bound=[sum(x["kl3"] < x["bound3"] for x in o if x["var"] == "sin" and x["kind"] == k) for k in ("lag2", "sum2")])
+    f = load("d4_family")
+    out["G7"] = {k: {str(rr): {key: float(np.median([x[key] for x in f if x["kind"] == k and x["r"] == rr]))
+                               for key in ("err", "null", "svd", "R_shared", "R_svd", "R_full", "R_zero")} for rr in FR} for k in ("m1", "lag2")}
+    j = load("d5_jacobian")
+    out["G8"] = {}
+    for net in NETS:
+        v = [x for x in j if x["net"] == net]
+        m = lambda key: np.median([x[key] for x in v], 0).tolist()
+        out["G8"][net] = {key: m(key) for key in ("R", "last", "last_null", "last_svd", "comp", "trivial", "bound", "coh", "sigma_min_G")}
+        out["G8"][net].update(violations=sum(x["violations"] for x in v),
+                              stats={a: np.median([x["stats"][a] for x in v], 0).tolist() for a in v[0]["stats"]})
+        if net == "tied_lr":
+            out["G8"][net]["exact"] = max(x["exact"] for x in v)
+    with open("results/d6_verdict.json", "w") as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+    for k, v in out.items():
+        print(k)
+        for a, b in (v.items() if isinstance(v, dict) else [("", v)]):
+            print("  ", a, json.dumps(b, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    for key in sys.argv[1:]:
+        t0 = time.time()
+        globals()[key]()
+        print(f"[{key}] {time.time() - t0:.0f} с", flush=True)
