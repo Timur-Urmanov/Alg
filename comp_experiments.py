@@ -509,6 +509,30 @@ def adaptive():
     save("c6_adaptive", fig, rows)
 
 
+# --- после просмотра: почему H3 не выполнен для некоммутирующих ненормальных ---------------
+
+def spread_task(kind):
+    """Семейство фиксировано, 400 реализаций шума: среднее по теореме 8 против разброса."""
+    n, r, m, s, N = 24, 4, 100, 1e-7, 400
+    rng = np.random.default_rng(71)
+    U, V, Cs, G = family(rng, n, r, m, *KINDS[kind])
+    X, Q = np.zeros((N, n, n)), np.eye(n)
+    for C in Cs:
+        E, M = s * rng.standard_normal((N, n, n)), lift(U, C, V)
+        X = M @ X + E @ X + E @ Q
+        Q = M @ Q
+    q = np.sqrt(np.sum(X**2, (1, 2))) / predicted_rms(Cs, G, n, s)
+    return kind, {"rms": float(np.sqrt(np.mean(q**2))),
+                  "p05_p50_p95": np.quantile(q, [0.05, 0.5, 0.95]).tolist()}
+
+
+def spread():
+    out = dict(pmap(spread_task, KINDS))
+    with open("results/c8_spread.json", "w") as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+    print(json.dumps(out, ensure_ascii=False))
+
+
 # --- сводка по протоколу ------------------------------------------------------------------
 
 def verdict():
