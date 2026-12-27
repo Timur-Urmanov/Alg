@@ -1,7 +1,7 @@
 """Эксперименты к MARKOV.md по протоколу PROTOCOL_MARKOV.md.
 
 export OPENBLAS_NUM_THREADS=1
-python markov_experiments.py rank order family jacobian   # около двух минут
+python markov_experiments.py rank order family jacobian longer   # около трёх минут
 python markov_experiments.py grid                         # несколько минут, 4 процесса
 python markov_experiments.py verdict
 """
@@ -281,6 +281,10 @@ def family():
                              svd=float(np.linalg.norm(Ms - sv) / np.linalg.norm(Ms)),
                              R_shared=ev(f.U @ f.C @ f.V.T), R_svd=ev(sv), R_full=ev(Ms), R_zero=ev(0 * Ms),
                              p_shared=2 * 32 * r + 8 * r * r, p_svd=2 * 32 * r * 8))
+    plot_family(rows)
+
+
+def plot_family(rows):
     fig, ax = plt.subplots(1, 4, figsize=(15, 4))
     med = lambda k, key: np.median([[x[key] for x in rows if x["kind"] == k and x["r"] == r] for r in FR], 1)
     for j, k in enumerate(("m1", "lag2")):
@@ -294,8 +298,9 @@ def family():
         ax[2 * j + 1].axhline(med(k, "R_full")[0], color=MUTED, lw=1, label="полные Mᵢ")
         ax[2 * j + 1].axhline(med(k, "R_zero")[0], color=INK, lw=1, ls=":", label="M = 0")
         ax[2 * j + 1].set(xlabel="параметров на 8 матриц M", ylabel="R", title=f"{NAMES[k]}: вероятности")
-    ax[0].legend(fontsize=8.5)
-    ax[1].legend(fontsize=8.5)
+    ax[0].legend(fontsize=8, loc="lower left")
+    ax[1].set_ylim(5e-4, 1.5)
+    ax[1].legend(fontsize=8.5, loc="lower left")
     save("d4_family", fig, rows)
 
 
@@ -409,6 +414,31 @@ def jacobian():
     ax[0, 0].legend(fontsize=8.5)
     ax[1, 0].legend(fontsize=8.5, loc="lower left")
     save("d5_jacobian", fig, res)
+
+
+# --- после просмотра: не в недообучении ли дело ---------------------------------------------
+
+def longer_task(a):
+    kind, T, steps, seed = a
+    q, d = 16, 32
+    _, rng, ((X, _), _, (Xt, Ft)) = data(kind, q, T, 500 + seed)
+    psi = None if kind == "m1" else cm.sinusoid(T, d)
+    p = cm.train(cm.init(q, d, rng), X, rng, psi=psi, steps=steps, lr=LR)
+    base = score(unigram(X, q), Xt, Ft)
+    return dict(kind=kind, T=T, steps=steps, seed=seed, R=score(predictor(p, psi), Xt, Ft) / base,
+                mtd=score(src.mtd(X, q)[0], Xt, Ft) / base,
+                markov1=score(src.markov(X, q, 1, 0.1)[0], Xt, Ft) / base)
+
+
+def longer():
+    tasks = [(k, T, s, z) for s in (2400, 600) for k, T in (("m1", 64), ("lag2", 32), ("pdfa", 32))
+             for z in range(3)]
+    rows = pmap(longer_task, tasks)
+    with open("results/d7_longer.json", "w") as fh:
+        json.dump(rows, fh, indent=1)
+    for k, s in itertools.product(("m1", "lag2", "pdfa"), (600, 2400)):
+        v = [x for x in rows if x["kind"] == k and x["steps"] == s]
+        print(k, s, {m: [round(x[m], 4) for x in v] for m in ("R", "mtd", "markov1")})
 
 
 # --- сводка ---------------------------------------------------------------------------------
