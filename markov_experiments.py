@@ -3,6 +3,7 @@
 export OPENBLAS_NUM_THREADS=1
 python markov_experiments.py rank order family jacobian longer   # около трёх минут
 python markov_experiments.py shared                       # около трёх минут, PROTOCOL_SHARED.md
+python markov_experiments.py own                          # около трёх минут, PROTOCOL_OWN.md
 python markov_experiments.py grid                         # несколько минут, 4 процесса
 python markov_experiments.py verdict
 """
@@ -28,7 +29,7 @@ SPLIT = (1024, 256, 256)
 
 
 def data(kind, q, T, seed):
-    rng = np.random.default_rng([81, src.KINDS.index(kind), q, T, seed])
+    rng = np.random.default_rng([81, (src.KINDS + src.EXTRA).index(kind), q, T, seed])
     s = src.Source(kind, q, rng)
     return s, rng, [s.sample(N, T, rng) for N in SPLIT]
 
@@ -94,7 +95,7 @@ def best_pair(c):
 
 
 NAMES = {"iid": "iid", "m1": "m1: порядок 1", "lag2": "lag2: xᵢ₋₁", "sum2": "sum2: xᵢ₋₁+xᵢ",
-         "pdfa": "автомат"}
+         "pdfa": "автомат", "gen2": "gen2: случайная порядка 2"}
 MODELS = (("att", ORANGE, "оператор"), ("att+pos", BLUE, "оператор + позиции"),
           ("markov1", "#9c9c9c", "Марков 1"), ("markov2", INK, "Марков 2"), ("mtd", AQUA, "MTD"),
           ("hmmq", VIOLET, "HMM, q состояний"))
@@ -546,6 +547,140 @@ def plot_shared(rows):
     for k, v in out.items():
         for a, b in v.items():
             print(k, a, json.dumps(b))
+
+
+# --- общие базисы + собственная добавка (PROTOCOL_OWN.md) --------------------------------------
+
+S4 = dict(shared=True, **LR4)
+OV = {"untied": {}, "separate2": dict(rank=2, value_rank=2), "separate4": LR4,
+      "shared4": S4, "shared8": dict(shared=True, rank=8, value_rank=8),
+      "own1": dict(own=1, **S4), "own2": dict(own=2, **S4), "own1_time": dict(own=1, **S4),
+      **{f"own1_wd{w}": dict(own=1, **S4) for w in (1, 3, 10, 30)}}
+SCALES = (1.0, 0.3, 0.1, 0.03, 0.01)
+
+
+def layer_bases(p, own):
+    """Базисы образа и коядра всех якобианов слоёв (теорема 7); own — с добавками слоёв."""
+    cat = lambda *n: [B for k in n for B in p[k]]
+    rows_ = lambda n: [B.T for B in p[n]]
+    out, inp = cat("R"), cat("U", "V") + rows_("Lt")
+    if own and "P" in p:
+        out, inp = out + cat("A"), inp + cat("P") + rows_("N") + rows_("B")
+    return svd_basis(np.hstack(out)), svd_basis(np.hstack(inp))
+
+
+def reduction(p, xs, psi, L, own, bound=0):
+    """Относительные ошибки композиции после проекции на базисы; bound — на скольких
+    последовательностях проверить верхнюю оценку из COMPOSITION.md."""
+    Uo, Vo = layer_bases(p, own)
+    T, d = psi.shape
+    U, V, I = np.kron(np.eye(T), Uo), np.kron(np.eye(T), Vo), np.eye(T * d)
+    G, errs, triv, viol, eps = V.T @ U, [], [], 0, []
+    for c, x in enumerate(xs):
+        A = cm.network_jacobians(p, x, psi, L)
+        P, D = np.linalg.multi_dot(A[::-1]), np.zeros((U.shape[1], V.shape[1]))
+        Cs = [U.T @ (B - I) @ V for B in A]
+        for C in Cs:
+            D = circ(C, D, G)
+        X_, m = spec_norm(P - I - U @ D @ V.T), spec_norm(P)
+        errs.append(X_ / m)
+        triv.append(spec_norm(P - I) / m)
+        if c < bound:
+            Ms = [I + U @ C @ V.T for C in Cs]
+            e = [spec_norm(B - M) for B, M in zip(A, Ms)]
+            K = max(spec_norm(np.linalg.multi_dot(Ms[i:j][::-1]) if j - i > 1 else Ms[i])
+                    for i in range(L) for j in range(i + 1, L + 1))
+            viol += int(X_ > K * (np.prod(1 + K * np.array(e)) - 1) * (1 + 1e-9) + 1e-9)
+            eps.append(float(np.mean([a / spec_norm(B - I) for a, B in zip(e, A)])))
+    return dict(dims=[Uo.shape[1], Vo.shape[1]], err=float(np.median(errs)), max=float(max(errs)),
+                trivial=float(np.median(triv)), violations=viol, eps=eps)
+
+
+def own_task(a):
+    kind, var, seed = a
+    q, d, T, L = 8, 32, 16, 4
+    _, rng, ((X, _), _, (Xt, Ft)) = data(kind, q, T, 800 + seed)
+    base, psi = score(unigram(X, q), Xt, Ft), cm.sinusoid(T, d)
+    if var == "own1_time":
+        X = np.take_along_axis(X, np.argsort(rng.random(X.shape), 1), 1)
+    w = float(var.split("wd")[1]) if "wd" in var else 0
+    p = cm.train(cm.init(q, d, rng, layers=L, **OV[var]), X, rng, psi=psi, layers=L, steps=STEPS,
+                 lr=LR, decay=dict.fromkeys("PNAB", w) if w else None)
+    p = {k: v.astype(float) for k, v in p.items()}
+    ev = lambda P: score(predictor(P, psi, L), Xt, Ft) / base
+    o = dict(kind=kind, var=var, seed=seed, R=ev(p),
+             params=int(sum(p[k].size for k in p if k not in ("phi", "W"))))
+    if var in ("shared4", "shared8", "separate2") or "own" in var and "time" not in var:
+        o["full"] = reduction(p, Xt[:2], psi, L, True)
+    if "P" in p and "time" not in var:
+        o["proj"] = reduction(p, Xt[:4], psi, L, False, bound=1)
+        cut = {k: v for k, v in p.items() if k not in "PNAB"}
+        o["R_cut"] = ev(cut)
+        nm = [np.linalg.norm(x) for x in (p["P"] @ p["N"], p["A"] @ p["B"], *cm.matrices(cut))]
+        o["size"] = [float(nm[0] / nm[2]), float(nm[1] / nm[3])]
+        if var == "own1" and seed < 3:
+            o["scaled"] = [reduction({**p, "N": t * p["N"], "B": t * p["B"]}, Xt[:2], psi, L, False)["err"]
+                           for t in SCALES]
+    return o
+
+
+def own():
+    plot_own(pmap(own_task, [(k, v, s) for v in OV for k in ("sum2", "gen2") for s in range(6)]))
+
+
+def plot_own(rows):
+    fig, ax = plt.subplots(1, 3, figsize=(15, 4.7))
+    get = lambda k, v, f: np.array([f(x) for x in rows if x["kind"] == k and x["var"] == v])
+    R = lambda k, v: get(k, v, lambda x: x["R"])
+    wd = ["own1", *[f"own1_wd{w}" for w in (1, 3, 10, 30)]]
+    show = (("shared4", BLUE, "общие r=4\n4 × 12"), ("shared8", BLUE, "общие r=8\n8 × 24"),
+            ("own1", VIOLET, "общие 4 + 1\n8 × 24"), ("separate2", AQUA, "свои r=2\n8 × 24"),
+            ("own2", VIOLET, "общие 4 + 2\n12 × 32"), ("separate4", AQUA, "свои r=4\n16 × 32"), ("untied", INK, "полные\n—"))
+    for j, (k, mk) in enumerate((("sum2", "o"), ("gen2", "s"))):
+        for i, (v, c, _) in enumerate(show):
+            y, x0 = R(k, v), i + (j - 0.5) * 0.36
+            ax[0].plot([x0] * len(y), y, mk, ms=4, color=c, alpha=0.45, mew=0)
+            ax[0].plot([x0 - 0.14, x0 + 0.14], [np.median(y)] * 2, color=c, lw=2.5)
+        ax[0].plot([], [], mk, color=MUTED, ms=5, label=NAMES[k])
+        e = [np.median(get(k, v, lambda x: x["proj"]["err"])) for v in wd]
+        ax[1].semilogx(e, [np.median(R(k, v)) for v in wd], "-" + mk, ms=6, color=(BLUE, ORANGE)[j], label=NAMES[k])
+        ax[1].axhline(np.median(R(k, "shared4")), color=(BLUE, ORANGE)[j], lw=1, ls=":")
+        s = np.array([x["scaled"] for x in rows if x["kind"] == k and "scaled" in x])
+        ax[2].loglog(SCALES, np.median(s, 0), "-" + mk, ms=6, color=(BLUE, ORANGE)[j], label=NAMES[k])
+    ax[0].set_xticks(range(len(show)), [x[2] for x in show], fontsize=8)
+    ax[0].grid(axis="x", visible=False)
+    ax[0].set(yscale="log", ylabel="R", title="Качество и размер точной редукции")
+    ax[0].set_yticks([0.2, 0.3, 0.5, 0.7, 1], [0.2, 0.3, 0.5, 0.7, 1])
+    ax[0].minorticks_off()
+    ax[1].axvline(1e-2, color=INK, lw=1, ls=":")
+    ax[1].set(xlabel="ошибка композиции при редукции 4 × 12", ylabel="R (медиана)",
+              title="Штраф на добавку: точность против качества")
+    ax[2].plot(SCALES, np.array(SCALES) * 0.5, ":", color=INK, lw=1.2, label="наклон 1")
+    ax[2].set(xlabel="множитель добавки t (после обучения)", ylabel="ошибка композиции",
+              title="Ошибка редукции пропорциональна добавке")
+    for a in ax:
+        a.legend(fontsize=8.5)
+    save("d10_own", fig, rows)
+    out = {}
+    for k in ("sum2", "gen2"):
+        def pair(a, b):
+            q = R(k, a) / R(k, b)
+            return dict(ratio=float(np.median(q)), range=[float(q.min()), float(q.max())], better=int(np.sum(q < 1)))
+        s = np.array([x["scaled"] for x in rows if x["kind"] == k and "scaled" in x])
+        md = lambda v, f: np.median(get(k, v, f), 0).tolist()
+        out[k] = {"R": {v: [float(f(R(k, v))) for f in (np.median, np.min, np.max)] + md(v, lambda x: [x["params"]]) for v in OV},
+                  "D1": pair("own1", "shared4"), "D2": pair("own1", "untied"), "D2_own2": pair("own2", "untied"),
+                  "D3_vs_shared8": pair("own1", "shared8"), "D3_vs_separate2": pair("own1", "separate2"),
+                  "D4": {v: dict(err=md(v, lambda x: x["proj"]["err"]), trivial=md(v, lambda x: x["proj"]["trivial"]),
+                                 R_vs_shared4=pair(v, "shared4"), R_cut=md(v, lambda x: x["R_cut"]), size=md(v, lambda x: x["size"]),
+                                 eps=md(v, lambda x: x["proj"]["eps"])) for v in (*wd, "own2")},
+                  "D5_slope": [float(np.polyfit(np.log(SCALES[2:]), np.log(y[2:]), 1)[0]) for y in s], "scaled": s.tolist(),
+                  "violations": int(sum(x["proj"]["violations"] for x in rows if x["kind"] == k and "proj" in x)),
+                  "exact": {v: [max(x["full"]["max"] for x in rows if x["kind"] == k and x["var"] == v),
+                                next(x["full"]["dims"] for x in rows if x["var"] == v and "full" in x)]
+                            for v in ("shared4", "shared8", "separate2", "own1", "own2")}}
+    with open("results/d11_own_verdict.json", "w") as fh:
+        json.dump(out, fh, indent=1)
 
 
 # --- сводка ---------------------------------------------------------------------------------

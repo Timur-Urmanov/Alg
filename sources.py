@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 KINDS = ("iid", "m1", "lag2", "sum2", "pdfa")
+EXTRA = ("gen2",)                     # добавлен позже, в исходную сетку не входит
 
 
 def rows(rng, n, q, conc=0.2, mix=0.02):
@@ -13,6 +14,7 @@ def rows(rng, n, q, conc=0.2, mix=0.02):
 
 class Source:
     """iid: порядок 0. m1: P(y|x_i). lag2: P(y|x_{i-1}). sum2: P(y|(x_{i-1}+x_i) mod q).
+    gen2: P(y|x_{i-1}, x_i) — своя случайная строка для каждой пары.
     pdfa: вероятностный детерминированный автомат, 4 состояния, переход по символу."""
 
     def __init__(self, kind, q, rng, states=4):
@@ -21,7 +23,7 @@ class Source:
             self.E = rows(rng, states, q)
             self.delta = rng.integers(0, states, (states, q))
         else:
-            self.P = rows(rng, 1 if kind == "iid" else q, q)
+            self.P = rows(rng, {"iid": 1, "gen2": q * q}.get(kind, q), q)
 
     def sample(self, N, T, rng):
         """X (N, T) и истинные условные вероятности F[n, i] = p(x_{i+1} | x_1..x_i).
@@ -49,6 +51,8 @@ class Source:
         return X, F
 
     def order2(self, b, c):
+        if self.kind == "gen2":
+            return self.P[b * self.q + c]
         return self.P[b] if self.kind == "lag2" else self.P[(b + c) % self.q]
 
 

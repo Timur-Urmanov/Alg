@@ -6,7 +6,7 @@ import pytest
 from context_model import (forward, init, layer_jacobian, log_softmax, loss_grad, matrices,
                            network_jacobians, sinusoid)
 from composition import circ
-from sources import KINDS, Source, hmm, kl, markov, mtd, symmetric_bound
+from sources import EXTRA, KINDS, Source, hmm, kl, markov, mtd, symmetric_bound
 
 
 @pytest.fixture
@@ -20,11 +20,14 @@ def f64(*a, **k):
 
 @pytest.mark.parametrize("kw", [dict(), dict(rank=2), dict(layers=3), dict(layers=3, tied=True),
                                 dict(layers=2, rank=2, value_rank=2, tied=True),
-                                dict(layers=3, rank=2, value_rank=3, shared=True)])
+                                dict(layers=3, rank=2, value_rank=3, shared=True),
+                                dict(layers=3, rank=2, value_rank=2, shared=True, own=1)])
 def test_gradients(rng, kw):
     L = kw.get("layers", 0)
     p = f64(5, 6, rng, **kw)
     X, psi = rng.integers(0, 5, (3, 7)), sinusoid(7, 6)
+    if "own" in kw:                                          # иначе часть градиентов нулевая
+        p["N"], p["B"] = rng.standard_normal(p["N"].shape), rng.standard_normal(p["B"].shape)
     _, g = loss_grad(p, X, psi, L)
     assert g.keys() == p.keys()
     for a in p:
@@ -126,7 +129,7 @@ def test_sinusoid_kernel_is_shift_invariant():
     assert np.all(K[0, 1:] < K[0, 0])
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", KINDS + EXTRA)
 def test_source_conditionals(rng, kind):
     """Частоты следующего символа согласуются с заявленными условными вероятностями."""
     X, F = Source(kind, 4, rng).sample(40000, 5, rng)
@@ -154,3 +157,10 @@ def test_symmetric_bound(rng):
     np.testing.assert_allclose(w.sum(), 1)
     G = np.exp(log_softmax(forward(f64(4, 6, rng), Z)[0][:, -1]))
     assert 0 < b < np.sum(w * kl(F, G))
+
+
+def test_own_part_starts_at_shared_model(rng):
+    p = f64(5, 6, rng, layers=3, rank=2, value_rank=2, shared=True, own=1)
+    X = rng.integers(0, 5, (2, 6))
+    base = {k: v for k, v in p.items() if k not in "PNAB"}
+    np.testing.assert_array_equal(forward(p, X, None, 3)[0], forward(base, X, None, 3)[0])

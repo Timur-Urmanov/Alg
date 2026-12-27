@@ -47,10 +47,11 @@ def attn_backward(gh, Hs, Hv, M, Wv, cache, h):
 # --- модель -------------------------------------------------------------------------
 
 def init(q, d, rng, *, rank=None, layers=0, tied=False, value_rank=None,
-         shared=False, dtype=np.float32):
+         shared=False, own=0, dtype=np.float32):
     """layers=0 — однослойная модель без остаточной связи, иначе остаточная из layers слоёв.
     rank — ранг M = U C V^T (None: полная M); value_rank — ранг W_V = R L^T.
-    shared — слои разные, базисы общие: M_l = U C_l V^T, W_V,l = R K_l L^T (нужны оба ранга)."""
+    shared — слои разные, базисы общие: M_l = U C_l V^T, W_V,l = R K_l L^T (нужны оба ранга).
+    own — ранг собственной добавки слоя: M_l += P_l N_l, W_V,l += A_l B_l; старт с N = B = 0."""
     k = 1 if (tied or not layers) else layers
     n = lambda *s: rng.standard_normal(s)
     p = {"phi": n(q, d), "W": n(q, d) * (0.1 / np.sqrt(d))}
@@ -60,6 +61,9 @@ def init(q, d, rng, *, rank=None, layers=0, tied=False, value_rank=None,
                  C=np.broadcast_to(np.eye(rank) * np.sqrt(d / rank), (k, rank, rank)).copy(),
                  R=n(1, d, rv) / np.sqrt(d), Lt=n(1, rv, d) / np.sqrt(d),
                  K=0.1 * n(k, rv, rv) * np.sqrt(d) / rv)
+        if own:
+            p.update(P=n(k, d, own) / np.sqrt(d), N=np.zeros((k, own, d)),
+                     A=n(k, d, own) / np.sqrt(d), B=np.zeros((k, own, d)))
         return {a: v.astype(dtype) for a, v in p.items()}
     if rank is None:
         p["M"] = n(k, d, d) / np.sqrt(d)
@@ -77,7 +81,8 @@ def matrices(p):
     M = p["M"] if "M" in p else p["U"] @ p["C"] @ p["V"].transpose(0, 2, 1)
     if "Wv" in p:
         return M, p["Wv"]
-    return M, p["R"] @ (p["K"] @ p["Lt"] if "K" in p else p["Lt"])
+    Wv = p["R"] @ (p["K"] @ p["Lt"] if "K" in p else p["Lt"])
+    return (M + p["P"] @ p["N"], Wv + p["A"] @ p["B"]) if "P" in p else (M, Wv)
 
 
 def forward(p, X, psi=None, layers=0):
@@ -150,13 +155,17 @@ def loss_grad(p, X, psi=None, layers=0):
         g["Lt"] = np.sum(t(p["R"] @ p["K"]) @ gWv, 0, keepdims=True)
     else:
         g["R"], g["Lt"] = gWv @ t(p["Lt"]), t(p["R"]) @ gWv
+    if "P" in p:
+        g["P"], g["N"] = gM @ t(p["N"]), t(p["P"]) @ gM
+        g["A"], g["B"] = gWv @ t(p["B"]), t(p["A"]) @ gWv
     return float(loss), g
 
 
 def train(p, X, rng, *, psi=None, layers=0, steps=600, batch=32, lr=1e-2, shuffle_pos=False,
-          freeze=()):
+          freeze=(), decay=None):
     """Adam с косинусным шагом. shuffle_pos — отрицательный контроль: позиции
-    переставляются случайно для каждой последовательности и шага."""
+    переставляются случайно для каждой последовательности и шага.
+    decay — развязанное затухание {имя параметра: коэффициент}."""
     m = {a: np.zeros_like(v) for a, v in p.items()}
     s = {a: np.zeros_like(v) for a, v in p.items()}
     T = X.shape[1]
@@ -170,6 +179,8 @@ def train(p, X, rng, *, psi=None, layers=0, steps=600, batch=32, lr=1e-2, shuffl
         for a in p:
             if a in freeze:
                 continue
+            if decay and a in decay:
+                p[a] = p[a] * (1 - eta * decay[a])
             m[a] = 0.9 * m[a] + 0.1 * g[a]
             s[a] = 0.99 * s[a] + 0.01 * g[a] ** 2
             p[a] = p[a] - (eta * (m[a] / (1 - 0.9**t)) /
