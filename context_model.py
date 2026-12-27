@@ -46,12 +46,21 @@ def attn_backward(gh, Hs, Hv, M, Wv, cache, h):
 
 # --- модель -------------------------------------------------------------------------
 
-def init(q, d, rng, *, rank=None, layers=0, tied=False, value_rank=None, dtype=np.float32):
+def init(q, d, rng, *, rank=None, layers=0, tied=False, value_rank=None,
+         shared=False, dtype=np.float32):
     """layers=0 — однослойная модель без остаточной связи, иначе остаточная из layers слоёв.
-    rank — ранг M = U C V^T (None: полная M); value_rank — ранг W_V = R L^T."""
+    rank — ранг M = U C V^T (None: полная M); value_rank — ранг W_V = R L^T.
+    shared — слои разные, базисы общие: M_l = U C_l V^T, W_V,l = R K_l L^T (нужны оба ранга)."""
     k = 1 if (tied or not layers) else layers
     n = lambda *s: rng.standard_normal(s)
     p = {"phi": n(q, d), "W": n(q, d) * (0.1 / np.sqrt(d))}
+    if shared:
+        rv = value_rank
+        p.update(U=n(1, d, rank) / np.sqrt(d), V=n(1, d, rank) / np.sqrt(d),
+                 C=np.broadcast_to(np.eye(rank) * np.sqrt(d / rank), (k, rank, rank)).copy(),
+                 R=n(1, d, rv) / np.sqrt(d), Lt=n(1, rv, d) / np.sqrt(d),
+                 K=0.1 * n(k, rv, rv) * np.sqrt(d) / rv)
+        return {a: v.astype(dtype) for a, v in p.items()}
     if rank is None:
         p["M"] = n(k, d, d) / np.sqrt(d)
     else:
@@ -66,7 +75,9 @@ def init(q, d, rng, *, rank=None, layers=0, tied=False, value_rank=None, dtype=n
 
 def matrices(p):
     M = p["M"] if "M" in p else p["U"] @ p["C"] @ p["V"].transpose(0, 2, 1)
-    return M, p["Wv"] if "Wv" in p else p["R"] @ p["Lt"]
+    if "Wv" in p:
+        return M, p["Wv"]
+    return M, p["R"] @ (p["K"] @ p["Lt"] if "K" in p else p["Lt"])
 
 
 def forward(p, X, psi=None, layers=0):
@@ -128,10 +139,15 @@ def loss_grad(p, X, psi=None, layers=0):
     if "M" in p:
         g["M"] = gM
     else:
-        g["U"], g["C"] = gM @ p["V"] @ t(p["C"]), t(p["U"]) @ gM @ p["V"]
-        g["V"] = t(gM) @ p["U"] @ p["C"]
+        fold = lambda G, a: G if len(G) == len(p[a]) else G.sum(0, keepdims=True)  # общий базис
+        g["U"], g["C"] = fold(gM @ p["V"] @ t(p["C"]), "U"), t(p["U"]) @ gM @ p["V"]
+        g["V"] = fold(t(gM) @ p["U"] @ p["C"], "V")
     if "Wv" in p:
         g["Wv"] = gWv
+    elif "K" in p:
+        g["R"] = np.sum(gWv @ t(p["K"] @ p["Lt"]), 0, keepdims=True)
+        g["K"] = t(p["R"]) @ gWv @ t(p["Lt"])
+        g["Lt"] = np.sum(t(p["R"] @ p["K"]) @ gWv, 0, keepdims=True)
     else:
         g["R"], g["Lt"] = gWv @ t(p["Lt"]), t(p["R"]) @ gWv
     return float(loss), g

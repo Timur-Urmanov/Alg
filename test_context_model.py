@@ -19,7 +19,8 @@ def f64(*a, **k):
 
 
 @pytest.mark.parametrize("kw", [dict(), dict(rank=2), dict(layers=3), dict(layers=3, tied=True),
-                                dict(layers=2, rank=2, value_rank=2, tied=True)])
+                                dict(layers=2, rank=2, value_rank=2, tied=True),
+                                dict(layers=3, rank=2, value_rank=3, shared=True)])
 def test_gradients(rng, kw):
     L = kw.get("layers", 0)
     p = f64(5, 6, rng, **kw)
@@ -55,10 +56,12 @@ def test_jacobian(rng):
     np.testing.assert_allclose(P @ D.ravel(), ((top(1e-5) - top(-1e-5)) / 2e-5).ravel(), atol=1e-8)
 
 
-def test_jacobian_shared_subspaces(rng):
+@pytest.mark.parametrize("mode", [dict(tied=True), dict(shared=True)])
+def test_jacobian_shared_subspaces(rng, mode):
     """Образ B_l лежит в I (x) R, коядро — в сумме строк W_V, M, M^T; редукция точна."""
     T, d, rv, r, L = 5, 12, 2, 1, 3
-    p = f64(4, d, rng, layers=L, tied=True, rank=r, value_rank=rv)
+    p = f64(4, d, rng, layers=L, rank=r, value_rank=rv, **mode)
+    assert len({m.tobytes() for m in matrices(p)[1]}) == (3 if "shared" in mode else 1)
     A = network_jacobians(p, rng.integers(0, 4, T), sinusoid(T, d), L)
     Uo = np.linalg.qr(p["R"][0])[0]
     Vo = np.linalg.qr(np.hstack([p["Lt"][0].T, p["U"][0], p["V"][0]]))[0]

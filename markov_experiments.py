@@ -441,6 +441,106 @@ def longer():
         print(k, s, {m: [round(x[m], 4) for x in v] for m in ("R", "mtd", "markov1")})
 
 
+# --- разные слои с общими базисами (PROTOCOL_SHARED.md) ---------------------------------------
+
+BASES = ("U", "V", "R", "Lt")
+LR4 = dict(rank=4, value_rank=4)
+SV = {"untied": {}, "tied": dict(tied=True), "tied_lr": dict(tied=True, **LR4),
+      **{f"separate{r}": dict(rank=r, value_rank=r) for r in (1, 2, 4, 8)},
+      **{f"shared{r}": dict(rank=r, value_rank=r, shared=True) for r in (2, 4, 8)},
+      "frozen4": dict(shared=True, **LR4), "time4": dict(shared=True, **LR4),
+      "untied_long": {}, "shared4_long": dict(shared=True, **LR4)}
+
+
+def shared_task(a):
+    kind, var, seed = a
+    q, d, T, L = 8, 32, 16, 4
+    _, rng, ((X, _), _, (Xt, Ft)) = data(kind, q, T, 600 + seed)
+    base, psi = score(unigram(X, q), Xt, Ft), cm.sinusoid(T, d)
+    if var == "time4":
+        X = np.take_along_axis(X, np.argsort(rng.random(X.shape), 1), 1)
+    p = cm.init(q, d, rng, layers=L, **SV[var])
+    p = cm.train(p, X, rng, psi=psi, layers=L, steps=STEPS * (3 if "long" in var else 1), lr=LR,
+                 freeze=BASES if var == "frozen4" else ())
+    p = {k: v.astype(float) for k, v in p.items()}
+    ev = lambda P: score(predictor(P, psi, L), Xt, Ft) / base
+    o = dict(kind=kind, var=var, seed=seed, R=ev(p),
+             params=int(sum(p[k].size for k in p if k not in ("phi", "W"))))
+    if var == "separate4":                                   # SK1
+        M, Wv = cm.matrices(p)
+        fm, fw = (fit_shared_subspace(A, 4, subtract_identity=False, restarts=3) for A in (M, Wv))
+        o["R_posthoc"] = ev(dict(phi=p["phi"], W=p["W"], M=fm.U @ fm.C @ fm.V.T, Wv=fw.U @ fw.C @ fw.V.T))
+        o["err_posthoc"] = [fm.rel_error, fw.rel_error]
+    if var in ("shared2", "shared4", "shared8", "separate4"):
+        # базисы из весов: образ — span R, коядро — span [L, U, V] по всем слоям
+        cat = lambda *n: np.hstack([B for k in n for B in p[k]])
+        Uo = svd_basis(cat("R"))
+        Vo = svd_basis(np.hstack([cat("U", "V"), np.vstack(list(p["Lt"])).T]))
+        U, V, n = np.kron(np.eye(T), Uo), np.kron(np.eye(T), Vo), T * d
+        o["dims"], o["exact"], o["normP"] = [Uo.shape[1], Vo.shape[1]], 0.0, []
+        for x in Xt[:4]:
+            A = cm.network_jacobians(p, x, psi, L)
+            P, D, G = np.linalg.multi_dot(A[::-1]), np.zeros((U.shape[1], V.shape[1])), V.T @ U
+            for B in A - np.eye(n):
+                D = circ(U.T @ B @ V, D, G)
+            o["exact"] = max(o["exact"], spec_norm(P - np.eye(n) - U @ D @ V.T) / spec_norm(P))
+            o["normP"].append(spec_norm(P))
+    return o
+
+
+def svd_basis(A):
+    Q, s, _ = np.linalg.svd(A, full_matrices=False)
+    return Q[:, s > 1e-10 * s[0]]
+
+
+def shared():
+    tasks = [(k, v, s) for v in sorted(SV, key=lambda v: "long" not in v) for k in ("sum2", "pdfa")
+             for s in range(6)]
+    rows = pmap(shared_task, tasks)
+    fig, ax = plt.subplots(1, 2, figsize=(12.5, 4.7))
+    for a, k in zip(ax, ("sum2", "pdfa")):
+        g = lambda v, key="R": np.array([x[key] for x in rows if x["kind"] == k and x["var"] == v])
+        for pre, rs, c, lab in (("shared", (2, 4, 8), BLUE, "разные ядра, общие базисы"),
+                                ("separate", (1, 2, 4, 8), AQUA, "у каждого слоя свои базисы")):
+            ys = [g(f"{pre}{r}") for r in rs]
+            xs = [g(f"{pre}{r}", "params")[0] for r in rs]
+            med = np.array([np.median(y) for y in ys])
+            a.errorbar(xs, med, [med - [y.min() for y in ys], [y.max() for y in ys] - med], fmt="-o",
+                       ms=6, color=c, elinewidth=1, label=lab)
+            for r, x, y in zip(rs, xs, med):
+                a.annotate(f"r={r}", (x, y), textcoords="offset points", xytext=(6, 6), fontsize=8, color=MUTED)
+        for v, c, mk, lab in (("tied_lr", ORANGE, "D", "одинаковые слои, ранг 4"), ("tied", ORANGE, "s", "одинаковые слои, полные"),
+                              ("untied", INK, "s", "разные слои, полные")):
+            y = g(v)
+            m = np.median(y)
+            a.errorbar(g(v, "params")[0], m, [[m - y.min()], [y.max() - m]], fmt=mk, ms=7, color=c,
+                       elinewidth=1, label=lab)
+        a.set(xscale="log", yscale="log", xlabel="параметров на M и W_V", title=NAMES[k])
+    ax[0].set_ylabel("R (медиана и размах, 6 зёрен)")
+    ax[1].legend(fontsize=8.5)
+    save("d8_shared", fig, rows)
+    out = {}
+    for k in ("sum2", "pdfa"):
+        g = lambda v, key="R": np.array([x[key] for x in rows if x["kind"] == k and x["var"] == v])
+        pair = lambda a, b: dict(ratio=float(np.median(a / b)), range=[float((a / b).min()), float((a / b).max())],
+                                 better=int(np.sum(a < b)))
+        out[k] = {"R": {v: [float(f(g(v))) for f in (np.median, np.min, np.max)] + [int(g(v, "params")[0])] for v in SV},
+                  "S1": pair(g("shared4"), g("untied")), "S1_r8": pair(g("shared8"), g("untied")),
+                  "S1_long": pair(g("shared4_long"), g("untied_long")),
+                  "S2": pair(g("shared4"), g("tied_lr")), "S3": pair(g("shared4"), g("separate1")),
+                  "S3_r8_vs_sep2": pair(g("shared8"), g("separate2")),
+                  "sep4_vs_untied": pair(g("separate4"), g("untied")),
+                  "S4": {v: [float(g(v, "exact").max()), g(v, "dims")[0].tolist()] for v in ("shared2", "shared4", "shared8", "separate4")},
+                  "SK1": [float(np.median(g("separate4"))), float(np.median(g("separate4", "R_posthoc"))),
+                          np.median(g("separate4", "err_posthoc"), 0).tolist()],
+                  "SK2_frozen": pair(g("frozen4"), g("shared4"))}
+    with open("results/d9_shared_verdict.json", "w") as fh:
+        json.dump(out, fh, indent=1)
+    for k, v in out.items():
+        for a, b in v.items():
+            print(k, a, json.dumps(b))
+
+
 # --- сводка ---------------------------------------------------------------------------------
 
 def verdict():
