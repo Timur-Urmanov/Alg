@@ -173,3 +173,20 @@ def test_adaptive_rank_returns_to_zero(rng):
     back = [(U, circ_inv(C, G), V) for C in Cs[::-1]]
     st, est = adaptive_product(fwd + back, 16, 1e-8)
     assert max(st.ranks) == 3 and st.ranks[-1] == 0 and est < 1e-7
+
+
+def test_spec_norm_clustered_spectrum(rng):
+    """Регрессия: почти единичная матрица — кластер из n - r одинаковых сингулярных чисел."""
+    for r in (2, 8):
+        U = np.linalg.qr(rng.standard_normal((128, r)))[0]
+        P = np.eye(128) - 2 * U @ U.T
+        np.testing.assert_allclose(spec_norm(P), 1)
+        np.testing.assert_allclose(spec_norm(3 * np.eye(128)), 3)
+
+
+def test_capped_feedback_keeps_tolerance(rng):
+    U, V, Cs, G = family(rng, 32, 4, 100, False, True)
+    f = [(U, C, V) for C in Cs]
+    P = prod([lift(U, C, V) for C in Cs])
+    st, _ = adaptive_product(f, 32, 1e-3, cap=True)
+    assert np.linalg.norm(st.dense() - P, 2) < 1e-3

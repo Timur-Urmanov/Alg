@@ -219,6 +219,7 @@ def timing():
     for a in ax:
         a.set_xticks(NS, NS)
         a.minorticks_off()
+    ax[2].set_yticks([1, 2, 3, 5], [1, 2, 3, 5])
     save("c2_timing", fig, out)
 
 
@@ -301,7 +302,7 @@ def stability():
     ax[0].plot(a, 0 * a + 0.5, color=ORANGE, label="ρ(S₁) = ρ(S₂)")
     ax[0].axvline(0.75, color=MUTED, lw=1)
     ax[0].axhline(1, color=MUTED, lw=1)
-    ax[0].text(0.73, 2.4, "теория: a = 1 − λ²", ha="right", fontsize=8.5, color=MUTED)
+    ax[0].text(0.78, 0.2, "теория: a = 1 − λ²", ha="left", fontsize=8.5, color=MUTED)
     ax[0].set(xlabel="недиагональный элемент a", ylabel="спектральный радиус",
               title="Контрпример: каждый устойчив, пара — нет")
     ax[0].legend(fontsize=8.5, loc="upper left")
@@ -344,7 +345,7 @@ def stability():
         ax[2].semilogy(range(1, 61), ys, color=c, label=f"σ_min(G) = {sm:g}")
         ax[2].axhline(1 / sm, color=MUTED, lw=0.8, ls=":")
     ax[2].set(xlabel="длина m", ylabel="‖Qₘ‖₂", title="‖Sᵢ‖ < 1, но предел равен 1/σ_min(G)")
-    ax[2].legend(fontsize=8.5)
+    ax[2].legend(fontsize=8.5, loc="center right", bbox_to_anchor=(1, 0.74))
     save("c4_stability", fig, out)
 
 
@@ -416,7 +417,7 @@ def controls():
         ax[0].plot(x + (j - 1.5) * 0.12, [out[k][key] for k in KINDS], "o", ms=8, color=c, label=lab)
     ax[0].set_xticks(x, list(KINDS))
     ax[0].grid(axis="x", visible=False)
-    ax[0].set(yscale="log", ylabel="относительная ошибка", ylim=(1e-5, 1e2),
+    ax[0].set(yscale="log", ylabel="относительная ошибка", ylim=(1e-5, 1e3),
               title="Контроль базисов (n=64, r=8, m=100, ε=10⁻⁴)")
     ax[0].legend(fontsize=8.5, ncol=2, loc="upper left")
     s = [float(k) for k in out["formula"]]
@@ -433,7 +434,8 @@ def controls():
 
 SCEN = {"stationary": "общий базис, ранг 8", "return": "ранг 4 → 20 → 4",
         "drift": "дрейф базиса", "unstructured": "контроль: базиса нет"}
-TOLS, FIXED = (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6), (2, 4, 6, 8, 12, 16, 20, 24, 32, 48)
+TOLS, FIXED = (1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6), (2, 4, 6, 8, 12, 16, 20, 24, 32, 48,
+                                                            64, 80, 96, 112)   # с 64: добавлены после просмотра
 
 
 def scenario(name, rng, n=128, m=210):
@@ -465,7 +467,8 @@ def adaptive_task(a):
     for U, C, V in f:
         P = P + U @ (C @ (V.T @ P))
     rows = []
-    for meth, params in (("feedback", TOLS), ("open", TOLS), ("fixed", FIXED)):
+    for meth, params in (("feedback", TOLS), ("open", TOLS), ("capped", TOLS),
+                         ("fixed", FIXED)):
         for p in params:
             t = time.perf_counter()
             if meth == "fixed":
@@ -473,7 +476,8 @@ def adaptive_task(a):
                 for u in f:
                     st.step(*u, max_rank=p)
             else:
-                st, est = adaptive_product(f, n, p, feedback=meth == "feedback", seed=seed)
+                st, est = adaptive_product(f, n, p, feedback=meth != "open",
+                                           cap=meth == "capped", seed=seed)
             rows.append(dict(scen=name, seed=seed, meth=meth, par=p, time=time.perf_counter() - t,
                              err=float(rel(P, st.dense())), est=est, mean=float(np.mean(st.ranks)),
                              max=max(st.ranks), last=st.ranks[-1],
@@ -486,19 +490,20 @@ def adaptive():
     fig, ax = plt.subplots(2, 4, figsize=(14.5, 7))
     for (a, b), (s, title) in zip(ax.T, SCEN.items()):
         for meth, c, lab in (("fixed", ORANGE, "фиксированный ранг"), ("open", AQUA, "порог без обр. связи"),
-                             ("feedback", BLUE, "порог с обр. связью")):
+                             ("feedback", BLUE, "порог с обр. связью"),
+                             ("capped", "#6a4ce2", "то же с ограничителем*")):
             ps = FIXED if meth == "fixed" else TOLS
             pts = np.array([[np.median([x[q] for x in rows if x["scen"] == s and x["meth"] == meth
                                         and x["par"] == p]) for q in ("mean", "err")] for p in ps])
             a.semilogy(pts[:, 0], np.maximum(pts[:, 1], 1e-16), "-o", ms=5, color=c, label=lab)
         a.set(title=title, xlabel="средний ранг", ylim=(1e-16, 3))
         for tol, c in zip((1e-1, 1e-3, 1e-5), RAMP):
-            y = next(x["ranks"] for x in rows if x["scen"] == s and x["meth"] == "feedback"
+            y = next(x["ranks"] for x in rows if x["scen"] == s and x["meth"] == "capped"
                      and x["par"] == tol and x["seed"] == 0)
             b.plot(range(1, len(y) + 1), y, color=c, label=f"tol = {tol:g}")
         b.set(xlabel="шаг", ylim=(0, None))
     ax[0, 0].set_ylabel("итоговая отн. ошибка")
-    ax[1, 0].set_ylabel("ранг (с обратной связью)")
+    ax[1, 0].set_ylabel("ранг (с ограничителем)")
     ax[0, 0].legend(fontsize=8.5, loc="lower left")
     ax[1, 0].legend(fontsize=8.5, loc="lower right")
     save("c6_adaptive", fig, rows)
@@ -541,16 +546,22 @@ def verdict():
     for s in SCEN:
         fx = np.array([[np.median([x[k] for x in a if x["scen"] == s and x["meth"] == "fixed"
                                    and x["par"] == p]) for k in ("mean", "err")] for p in FIXED])
-        ratio = {}
-        for tol in TOLS:
-            mr, er = (np.median([x[k] for x in a if x["scen"] == s and x["meth"] == "feedback"
-                                 and x["par"] == tol]) for k in ("mean", "err"))
-            fe = np.exp(np.interp(mr, fx[:, 0], np.log(np.maximum(fx[:, 1], 1e-16))))
-            ratio[f"{tol:g}"] = [float(mr), float(er), float(fe), float(fe / er)]
-        out["H7"][s] = {"tol: rank, err, fixed_err, gain": ratio,
-                        "median_gain": float(np.median([v[3] for v in ratio.values()]))}
+        out["H7"][s] = {}
+        for meth in ("feedback", "open", "capped"):
+            v = {}
+            for tol in TOLS:
+                mr, er = (float(np.median([x[k] for x in a if x["scen"] == s and x["meth"] == meth
+                                           and x["par"] == tol])) for k in ("mean", "err"))
+                if mr > fx[:, 0].max() + 0.5:        # вне диапазона рангов: сравнивать не с чем
+                    v[f"{tol:g}"] = [mr, er, None]
+                    continue
+                fe = float(np.exp(np.interp(mr, fx[:, 0], np.log(np.maximum(fx[:, 1], 1e-16)))))
+                v[f"{tol:g}"] = [mr, er, fe / er]
+            gains = [x[2] for x in v.values() if x[2] is not None]
+            out["H7"][s][meth] = {"tol: rank, err, gain": v,
+                                  "median_gain": float(np.median(gains)) if gains else None}
         h = {}
-        for meth in ("feedback", "open"):
+        for meth in ("feedback", "open", "capped"):
             v = [x for x in a if x["scen"] == s and x["meth"] == meth]
             h[meth] = [float(np.mean([x["err"] <= x["par"] for x in v])),
                        float(np.mean([x["mean"] for x in v]))]

@@ -48,9 +48,8 @@ def spec_norm(X) -> float:
     n = len(Y)
     if n <= 64:
         return s * float(np.linalg.norm(Y, 2))
-    from scipy.linalg import eigh
-    w = eigh(Y.T @ Y, eigvals_only=True, subset_by_index=[n - 1, n - 1])
-    return s * float(np.sqrt(w[-1]))
+    # полный спектр: режим «только старшее» в LAPACK падает на кластерах (P близко к I)
+    return s * float(np.sqrt(np.linalg.eigvalsh(Y.T @ Y)[-1]))
 
 
 def reduced_norm(U, D, V) -> float:
@@ -194,12 +193,14 @@ class LowRank:
         return max(1.0, s)
 
 
-def adaptive_product(factors, n, tol, *, feedback=True, probes=8, seed=0):
+def adaptive_product(factors, n, tol, *, feedback=True, cap=False, probes=8, seed=0):
     """Ранг выбирается по спектру P - I и по оценке накопленной ошибки.
 
     Порог шага: tau_j = g * tol * ||P_j|| / m. При feedback множитель g управляется
     оценкой ошибки обрезаний на случайных пробных векторах: бюджет к шагу j равен
-    tol * j/m; при перерасходе g уменьшается вдвое, при запасе больше 4x растёт вдвое."""
+    tol * j/m; при перерасходе g уменьшается вдвое, при запасе больше 4x растёт вдвое.
+    cap (добавлен после просмотра результатов): порог шага не больше половины остатка
+    бюджета. Без него g растёт неограниченно и одна грубая обрезка необратимо портит P."""
     m = len(factors)
     state, g = LowRank(n), 1.0
     Z = np.random.default_rng(seed).standard_normal((n, probes))
@@ -207,7 +208,10 @@ def adaptive_product(factors, n, tol, *, feedback=True, probes=8, seed=0):
     est = 0.0
     for j, (U, C, V) in enumerate(factors, 1):
         scale = state.norm()
-        state.step(U, C, V, tau=g * tol * scale / m)
+        tau = g * tol * scale / m
+        if cap:
+            tau = min(tau, max(0.0, tol * j / m - est) * scale / 2)
+        state.step(U, C, V, tau=tau)
         if feedback:
             T = T + U @ (C @ (V.T @ T))
             # относительная ошибка в норме Фробениуса на пробах — оценка ||err||_F / ||P||_2
