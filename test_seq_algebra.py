@@ -33,7 +33,7 @@ def check_grad(rng, p, f):
 
 
 @pytest.mark.parametrize("form", FORMS)
-@pytest.mark.parametrize("pos", ["rel", "abs"])
+@pytest.mark.parametrize("pos", ["fade", "rel", "abs"])
 def test_gradients(rng, form, pos):
     p = perturbed(rng, 4, 6, layers=3, form=form, rank=2, pos=pos)
     X = rng.integers(0, 4, (3, 7))
@@ -65,7 +65,7 @@ def test_matches_previous_implementation(rng):
                                cm.forward(old, X, cm.sinusoid(9, 8), 3)[0], atol=1e-12)
 
 
-@pytest.mark.parametrize("pos", ["rel", "abs"])
+@pytest.mark.parametrize("pos", ["fade", "rel", "abs"])
 def test_jacobian_matches_finite_differences(rng, pos, monkeypatch):
     T, d, L = 6, 6, 2
     p = perturbed(rng, 4, d, layers=L, pos=pos)
@@ -153,7 +153,8 @@ def cyclic(q, d, rng, layers):
         return X
     D = commuting()
     p = {"phi": phi, "Q": phi @ D, "M": np.stack([commuting() for _ in range(layers)]),
-         "Wv": np.stack([0.5 * commuting() for _ in range(layers)]), "pos": rng.standard_normal((layers, 2 * sa.K_FREQ))}
+         "Wv": np.stack([0.5 * commuting() for _ in range(layers)]), "pos": rng.standard_normal((layers, 2 * sa.K_FREQ)),
+         "g": np.full((layers, 1), 0.4)}
     return p
 
 
@@ -187,7 +188,6 @@ def test_composed_lag_support(rng):
     """Если слои видят только лаги из S_l (и 0), композиция видит только суммы лагов."""
     T, d, L = 9, 5, 3
     p = perturbed(rng, 4, d, layers=L)
-    p["pos"][:] = 0
     lag = np.subtract.outer(np.arange(T), np.arange(T))
     orig = sa.causal_mask
     try:
@@ -210,3 +210,39 @@ def test_prototype_configuration(rng):
         assert P.shape == (4, 16, 8) and np.allclose(P.sum(-1), 1)
         A, att = sa.network_jacobians(p, X[0], layers=4)
         assert A.shape == (4, 512, 512) and np.allclose(np.triu(att[0], 1), 0)
+
+
+def test_fade_tail_bound_and_dilution(rng):
+    """|S - спад| <= B: без спада a_ij <= e^{2B}/i; со спадом a_ij <= e^{2B - gamma (i-j)}."""
+    T, d = 60, 6
+    H, M = rng.standard_normal((T, d)), 0.3 * rng.standard_normal((d, d))
+    S = H @ M @ H.T / np.sqrt(d)
+    B, lag = np.abs(S).max(), sa.abs_lag(T)
+    a = sa.layer_jacobian(H, M, np.eye(d))[1]
+    assert np.all(a.max(1) <= np.exp(2 * B) / np.arange(1, T + 1) + 1e-12)
+    a = sa.layer_jacobian(H, M, np.eye(d), -0.5 * lag)[1]
+    assert np.all(a <= np.tril(np.exp(2 * B - 0.5 * lag)) + 1e-12)
+
+
+def test_block_norm_bound(rng):
+    """max_i sum_j ||J_ij|| <= ||W|| (1 + 4 ||M|| R^2 / sqrt(d)) при любой длине."""
+    d = 6
+    M, W = rng.standard_normal((d, d)), rng.standard_normal((d, d))
+    for T in (5, 40):
+        H = rng.standard_normal((T, d))
+        J = sa.layer_jacobian(H, M, W)[0]
+        lhs = np.linalg.norm(J.transpose(0, 2, 1, 3), 2, axis=(2, 3)).sum(1).max()
+        R = np.linalg.norm(H, axis=1).max()
+        assert lhs <= np.linalg.norm(W, 2) * (1 + 4 * np.linalg.norm(M, 2) * R**2 / np.sqrt(d))
+
+
+def test_spectrum_is_diagonal_blocks(rng):
+    """det(zI - P) = prod_i det(zI - P_ii): связь между позициями в спектр не входит."""
+    T, d, L = 5, 4, 3
+    p = perturbed(rng, 4, d, layers=L)
+    A, _ = sa.network_jacobians(p, rng.integers(0, 4, T), layers=L)
+    P = np.linalg.multi_dot(A[::-1])
+    D = [np.linalg.multi_dot([a.reshape(T, d, T, d)[i, :, i] for a in A[::-1]]) for i in range(T)]
+    for z in (0.3 + 0.7j, -1.1 + 0.2j, 2.0):
+        np.testing.assert_allclose(np.linalg.det(z * np.eye(T * d) - P),
+                                   np.prod([np.linalg.det(z * np.eye(d) - x) for x in D]), rtol=1e-8)

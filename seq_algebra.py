@@ -4,7 +4,9 @@
     S_ij = x_i^T M_l x_j / sqrt(d) + pi_l(i - j),       j in N(i)  (причинно: j <= i)
     a_ij = exp(S_ij) / sum_{k in N(i)} exp(S_ik)
     F_l(X)_i = x_i + sum_j a_ij W_l x_j
-pi_l(t) = sum_k alpha_lk cos(w_k t) + beta_lk sin(w_k t) — позиционная совместимость, зависит только от лага.
+pi_l(t) = sum_k alpha_lk cos(w_k t) + beta_lk sin(w_k t) - g_l^2 |t| — позиционная совместимость.
+Режимы pos: "fade" — вся pi (основной), "rel" — без линейного спада, "abs" — pi = 0, а к состоянию
+добавлена синусоида psi(i), как в MARKOV.md, "none" — без позиций.
 Система: X^0 = Phi[x] (+ psi(i) в режиме "abs"),  X^L = F_L o ... o F_1 (X^0),  p_i = softmax(Q x^L_i).
 
 Формы весов слоёв: full — свои M_l, W_l; one — одни на все слои; shared — M_l = U C_l V^T,
@@ -40,7 +42,7 @@ def causal_mask(T):
 
 # --- параметры ----------------------------------------------------------------------
 
-def init(q, d, rng, *, layers, form="full", rank=8, pos="rel", dtype=np.float32):
+def init(q, d, rng, *, layers, form="full", rank=8, pos="fade", dtype=np.float32):
     n = lambda *s: rng.standard_normal(s)
     k = 1 if form == "one" else layers
     p = {"phi": n(q, d), "Q": n(q, d) * (0.1 / np.sqrt(d))}
@@ -51,8 +53,10 @@ def init(q, d, rng, *, layers, form="full", rank=8, pos="rel", dtype=np.float32)
         p.update(U=n(1, d, r) / np.sqrt(d), V=n(1, d, r) / np.sqrt(d), R=n(1, d, r) / np.sqrt(d),
                  Lt=n(1, r, d) / np.sqrt(d), C=np.broadcast_to(np.eye(r) * np.sqrt(d / r), (k, r, r)).copy(),
                  K=0.1 * n(k, r, r) * np.sqrt(d) / r)
-    if pos == "rel":
+    if pos in ("rel", "fade"):
         p["pos"] = np.zeros((k, 2 * K_FREQ))
+    if pos == "fade":
+        p["g"] = np.full((k, 1), 0.3)
     return {a: v.astype(dtype) for a, v in p.items()}
 
 
@@ -73,6 +77,20 @@ def block_params(p, form):
 
 # --- прямой и обратный проход ------------------------------------------------------------
 
+def pos_scores(p, i, T, F=None):
+    """Позиционная часть совместимости слоя i, (T, T)."""
+    S = np.zeros((T, T))
+    if "pos" in p:
+        S = np.tensordot(p["pos"][i], lag_features(T) if F is None else F, 1)
+    if "g" in p:
+        S = S - p["g"][i, 0] ** 2 * abs_lag(T)
+    return S
+
+
+def abs_lag(T):
+    return np.abs(np.arange(T)[:, None] - np.arange(T)[None])
+
+
 def embed(p, X, pos):
     H = p["phi"][X]
     if pos == "abs":
@@ -80,12 +98,12 @@ def embed(p, X, pos):
     return H
 
 
-def forward(p, X, *, layers, pos="rel", mask=None):
+def forward(p, X, *, layers, pos="fade", mask=None):
     """Логиты (B, T, q) и состояния. mask: (T, T) или (B, T, T), по умолчанию причинная."""
     B, T = X.shape
     mask = causal_mask(T) if mask is None else mask
     M, Wv = matrices(p)
-    F = lag_features(T).astype(np.float32) if "pos" in p else None
+    F = lag_features(T) if "pos" in p else None
     H = embed(p, X, pos)
     d = H.shape[-1]
     Hs, cache = [H], []
@@ -93,7 +111,7 @@ def forward(p, X, *, layers, pos="rel", mask=None):
         i = l % len(M)
         S = (H @ M[i]) @ H.transpose(0, 2, 1) / np.sqrt(d)
         if F is not None:
-            S = S + np.tensordot(p["pos"][i], F, 1)
+            S = S + pos_scores(p, i, T, F).astype(S.dtype)
         S = np.where(mask, S, -np.inf)
         a = np.exp(S - S.max(-1, keepdims=True))
         a /= a.sum(-1, keepdims=True)
@@ -118,7 +136,7 @@ def backward(p, X, r, s, layers):
     g = {"Q": np.tensordot(r, Hs[-1], ([0, 1], [0, 1]))}
     gH = r @ p["Q"]
     gM, gW = np.zeros_like(M), np.zeros_like(Wv)
-    gpos = np.zeros((len(M), 0 if F is None else len(F)))
+    gpos, gg = np.zeros((len(M), 0 if F is None else len(F))), np.zeros((len(M), 1))
     for l in range(layers - 1, -1, -1):
         i, H = l % len(M), Hs[l]
         a, v, h = s["cache"][l]
@@ -127,12 +145,17 @@ def backward(p, X, r, s, layers):
         gW[i] += np.tensordot(gv, H, ([0, 1], [0, 1]))
         gM[i] += c * np.tensordot(H, G @ H, ([0, 1], [0, 1]))
         if F is not None:
-            gpos[i] += np.tensordot(F, G.sum(0), ([1, 2], [0, 1]))
+            Gs = G.sum(0)
+            gpos[i] += np.tensordot(F, Gs, ([1, 2], [0, 1]))
+            if "g" in p:
+                gg[i] -= 2 * p["g"][i] * np.sum(Gs * abs_lag(len(Gs)))
         gH = gH + gv @ Wv[i] + c * (G @ H @ M[i].T + G.transpose(0, 2, 1) @ H @ M[i])
     g["phi"] = np.zeros_like(p["phi"])
     np.add.at(g["phi"], X.ravel(), gH.reshape(-1, d))
     if F is not None:
         g["pos"] = gpos
+    if "g" in p:
+        g["g"] = gg
     if "M" in p:
         g["M"], g["Wv"] = gM, gW
     else:
@@ -146,7 +169,7 @@ def backward(p, X, r, s, layers):
     return g
 
 
-def loss_grad(p, X, *, layers, pos="rel"):
+def loss_grad(p, X, *, layers, pos="fade"):
     """Средняя -log p(x_{i+1} | x_<=i) по i = 1..T-1 и градиент."""
     z, s = forward(p, X, layers=layers, pos=pos)
     lp = log_softmax(z)
@@ -168,7 +191,7 @@ def prefix_masks(T):
     return np.stack([((k <= m) & (j <= m)) | ((k > m) & (k == j)) for m in range(T)])
 
 
-def prefix_forward(p, X, *, layers, pos="rel"):
+def prefix_forward(p, X, *, layers, pos="fade"):
     """Логиты (B, T, q): p_m вычисляется прогоном по префиксу x_1..x_m без причинной маски."""
     B, T = X.shape
     Xr = np.repeat(X, T, 0)
@@ -178,7 +201,7 @@ def prefix_forward(p, X, *, layers, pos="rel"):
     return z[np.arange(B * T), m].reshape(B, T, -1), (z, s, m)
 
 
-def prefix_loss_grad(p, X, *, layers, pos="rel"):
+def prefix_loss_grad(p, X, *, layers, pos="fade"):
     B, T = X.shape
     Z, (z, s, m) = prefix_forward(p, X, layers=layers, pos=pos)
     lp = log_softmax(Z)
@@ -193,7 +216,7 @@ def prefix_loss_grad(p, X, *, layers, pos="rel"):
     return float(loss), backward(p, np.repeat(X, T, 0), r, s, layers)
 
 
-def train(p, X, rng, *, layers, pos="rel", steps=600, batch=32, lr=2e-2, freeze=(), prefix=False):
+def train(p, X, rng, *, layers, pos="fade", steps=600, batch=32, lr=2e-2, freeze=(), prefix=False):
     """Adam с косинусным шагом (как в прошлых опытах)."""
     f = prefix_loss_grad if prefix else loss_grad
     m = {a: np.zeros_like(v) for a, v in p.items()}
@@ -210,7 +233,7 @@ def train(p, X, rng, *, layers, pos="rel", steps=600, batch=32, lr=2e-2, freeze=
     return p
 
 
-def predict(p, X, *, layers, pos="rel", prefix=False):
+def predict(p, X, *, layers, pos="fade", prefix=False):
     z = (prefix_forward(p, X, layers=layers, pos=pos)[0] if prefix
          else forward(p, X, layers=layers, pos=pos)[0])
     return np.exp(log_softmax(z.astype(float)))
@@ -236,14 +259,14 @@ def layer_jacobian(H, M, Wv, Spos=None):
     return J, a
 
 
-def network_jacobians(p, x, *, layers, pos="rel"):
+def network_jacobians(p, x, *, layers, pos="fade"):
     """Операторы A_l = I + B_l (Td x Td) вдоль траектории одной последовательности x."""
     _, s = forward({k: v.astype(float) for k, v in p.items()}, x[None], layers=layers, pos=pos)
     T, d = s["Hs"][0].shape[1:]
     out, att = [], []
     for l in range(layers):
         i = l % len(s["M"])
-        Sp = None if s["F"] is None else np.tensordot(p["pos"][i].astype(float), lag_features(T), 1)
+        Sp = pos_scores(p, i, T)
         J, a = layer_jacobian(s["Hs"][l][0], s["M"][i], s["Wv"][i], Sp)
         out.append(np.eye(T * d) + J.reshape(T * d, T * d))
         att.append(a)
