@@ -120,6 +120,11 @@ def loss_grad(p, X, psi=None, layers=0):
     r[bi, ti, y] -= 1
     r[:, -1] = 0
     r /= n
+    return float(loss), backward(p, X, r, s, layers)
+
+
+def backward(p, X, r, s, layers=0):
+    """Градиент по параметрам, если dL/dлогиты = r, а s — состояния из forward."""
     M, Wv = s["M"], s["Wv"]
     out = s["hs"][0] if not layers else s["Hs"][-1]
     g = {"W": np.tensordot(r, out, ([0, 1], [0, 1]))}
@@ -158,14 +163,15 @@ def loss_grad(p, X, psi=None, layers=0):
     if "P" in p:
         g["P"], g["N"] = gM @ t(p["N"]), t(p["P"]) @ gM
         g["A"], g["B"] = gWv @ t(p["B"]), t(p["A"]) @ gWv
-    return float(loss), g
+    return g
 
 
 def train(p, X, rng, *, psi=None, layers=0, steps=600, batch=32, lr=1e-2, shuffle_pos=False,
-          freeze=(), decay=None):
+          freeze=(), decay=None, loss=None):
     """Adam с косинусным шагом. shuffle_pos — отрицательный контроль: позиции
     переставляются случайно для каждой последовательности и шага.
-    decay — развязанное затухание {имя параметра: коэффициент}."""
+    decay — развязанное затухание {имя параметра: коэффициент}.
+    loss — другая функция вида loss_grad (для сравнения архитектур одним оптимизатором)."""
     m = {a: np.zeros_like(v) for a, v in p.items()}
     s = {a: np.zeros_like(v) for a, v in p.items()}
     T = X.shape[1]
@@ -174,7 +180,7 @@ def train(p, X, rng, *, psi=None, layers=0, steps=600, batch=32, lr=1e-2, shuffl
         ps = psi
         if shuffle_pos:
             ps = psi[np.argsort(rng.random((batch, T)), 1)]
-        _, g = loss_grad(p, xb, ps, layers)
+        _, g = (loss or loss_grad)(p, xb, ps, layers)
         eta = lr * 0.5 * (1 + np.cos(np.pi * t / steps))
         for a in p:
             if a in freeze:
