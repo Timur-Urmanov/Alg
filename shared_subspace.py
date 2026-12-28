@@ -151,3 +151,36 @@ def first_order_shift(B, dB, U, V, loc: Local):
     gy = np.sum(T(dF) @ C + T(F) @ dC, 0)
     z = np.linalg.solve(loc.H, np.r_[gx.ravel(), gy.ravel()])
     return z[: (n - r) * r].reshape(n - r, r), z[(n - r) * r:].reshape(n - r, r)
+
+
+def truncate(M, r):
+    """Лучшее приближение ранга r (r=None — без ограничения)."""
+    if r is None:
+        return M
+    U, s, Vt = np.linalg.svd(M)
+    return (U[:, :r] * s[:r]) @ Vt[:r]
+
+
+def fit_mean_shared(B, r, s=None, max_iter=200, tol=1e-9):
+    """B_i ~ M + U C_i V^T, rank M <= s. Возвращает (M, семейство приближений).
+
+    s=None: точно M = среднее, U, V — общие базисы центрированного семейства.
+    Иначе чередование двух точных шагов; ошибка не возрастает, глобальный оптимум не гарантирован."""
+    B = np.asarray(B, float)
+    M = truncate(B.mean(0), s)
+    if r == 0:
+        return M, np.broadcast_to(M, B.shape)
+
+    def fit(X):
+        f = fit_shared_subspace(X, r, subtract_identity=False)
+        return f.U @ f.C @ f.V.T
+
+    S, last, total = fit(B - M), np.inf, np.sum(B**2)
+    for _ in range(0 if s is None else max_iter):
+        err = np.sum((B - M - S) ** 2)
+        if last - err <= tol * total:
+            break
+        last = err
+        M = truncate((B - S).mean(0), s)
+        S = fit(B - M)
+    return M, M + S

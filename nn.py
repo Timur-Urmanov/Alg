@@ -1,17 +1,23 @@
 """Остаточная сеть h <- relu(A_i h + b_i), A_i = I + B_i, с ручным обратным проходом (NumPy).
 
-Параметризации B_i:  full: B_i;  shared: U C_i V^T;  indep: P_i Q_i^T.
+Параметризации B_i:  full: B_i;  shared: U C_i V^T;  indep: P_i Q_i^T;
+one: одна матрица M на все слои;  mix: M + U C_i V^T.  M полная (s=None) или P0 Q0^T ранга s.
 """
 import numpy as np
 
 
-def init_params(kind, n, k, r, d_in, d_out, rng, scale=0.0):
+def init_params(kind, n, k, r, d_in, d_out, rng, scale=0.0, s=None):
     p = {"Win": rng.standard_normal((n, d_in)) / np.sqrt(d_in), "bin": np.zeros(n),
          "Wout": rng.standard_normal((d_out, n)) / np.sqrt(n), "bout": np.zeros(d_out),
          "b": np.zeros((k, n))}
     if kind == "full":
         p["B"] = scale * rng.standard_normal((k, n, n)) / np.sqrt(n)
-    elif kind == "shared":
+    if kind in ("one", "mix"):
+        if s is None:
+            p["M"] = np.zeros((n, n))
+        else:
+            p["P0"], p["Q0"] = np.zeros((n, s)), np.linalg.qr(rng.standard_normal((n, s)))[0]
+    if kind in ("shared", "mix"):
         p["U"] = np.linalg.qr(rng.standard_normal((n, r)))[0]
         p["V"] = np.linalg.qr(rng.standard_normal((n, r)))[0]
         p["C"] = np.zeros((k, r, r))
@@ -24,8 +30,12 @@ def init_params(kind, n, k, r, d_in, d_out, rng, scale=0.0):
 def blocks(p):
     if "B" in p:
         return p["B"]
+    M = p["M"] if "M" in p else p["P0"] @ p["Q0"].T if "P0" in p else None
     if "U" in p:
-        return p["U"] @ p["C"] @ p["V"].T
+        S = p["U"] @ p["C"] @ p["V"].T
+        return S if M is None else S + M
+    if M is not None:
+        return np.broadcast_to(M, (len(p["b"]), *M.shape))
     return p["P"] @ p["Q"].transpose(0, 2, 1)
 
 
@@ -55,6 +65,10 @@ def loss_grad(p, X, y):
     d = d * (hs[0] > 0)
     g["Win"], g["bin"] = d.T @ X, d.sum(0)
     gBt = gB.transpose(0, 2, 1)
+    if "M" in p:
+        g["M"] = gB.sum(0)
+    elif "P0" in p:
+        g["P0"], g["Q0"] = gB.sum(0) @ p["Q0"], gBt.sum(0) @ p["P0"]
     if "B" in p:
         g["B"] = gB
     elif "U" in p:
@@ -62,7 +76,7 @@ def loss_grad(p, X, y):
         g["C"] = U.T @ gB @ V
         g["U"] = np.sum(gB @ V @ C.transpose(0, 2, 1), 0)
         g["V"] = np.sum(gBt @ U @ C, 0)
-    else:
+    elif "P" in p:
         g["P"], g["Q"] = gB @ p["Q"], gBt @ p["P"]
     return loss, g
 
