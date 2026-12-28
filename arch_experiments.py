@@ -227,7 +227,10 @@ def verdict():
     ax[3].axhline(1, color=MUTED, lw=1)
     ax[3].set_xticks(range(3), [TITLE[a].replace(", ", ",\n") for a in ARCHS], fontsize=8.5)
     ax[3].grid(axis="x", visible=False)
-    ax[3].set(yscale="log", title="R одной матрицы / R общих базисов, средний бюджет")
+    ax[3].set(yscale="log", title="Одна матрица / общие базисы (R)")
+    for a, tk in zip(ax, ((0.2, 0.3, 0.5, 0.7), (0.3, 0.4, 0.5, 0.7), (0.03, 0.05, 0.07, 0.1), (0.7, 1, 1.5, 2, 2.5))):
+        a.set_yticks(tk, tk)
+        a.minorticks_off()
     save("a2_verdict", fig, out)
 
 
