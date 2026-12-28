@@ -246,3 +246,31 @@ def test_spectrum_is_diagonal_blocks(rng):
     for z in (0.3 + 0.7j, -1.1 + 0.2j, 2.0):
         np.testing.assert_allclose(np.linalg.det(z * np.eye(T * d) - P),
                                    np.prod([np.linalg.det(z * np.eye(d) - x) for x in D]), rtol=1e-8)
+
+
+@pytest.mark.parametrize("r", [2, 3])
+def test_random_bases_reach_any_shared_network(rng, r):
+    """3r <= d, без фиксированного вектора в состоянии: та же функция на случайных базисах."""
+    d, L = 9, 3
+    p = perturbed(rng, 4, d, layers=L, form="shared", rank=r)
+    U, V, R = (rng.standard_normal((d, r)) for _ in range(3))
+    Lt = rng.standard_normal((r, d))
+    q, cond = sa.transport_to_bases(p, U, V, R, Lt, rng)
+    M, W = sa.matrices(q)
+    np.testing.assert_allclose(M, U @ q["C"] @ V.T, atol=1e-9)    # ядра действительно в новых базисах
+    np.testing.assert_allclose(W, R @ q["K"] @ Lt, atol=1e-9)
+    X = rng.integers(0, 4, (3, 8))
+    np.testing.assert_allclose(sa.predict(q, X, layers=L), sa.predict(p, X, layers=L), atol=1e-9)
+    assert np.isfinite(cond)
+
+
+def test_fixed_state_vector_breaks_coordinate_change(rng):
+    """С синусоидой в состоянии та же замена координат меняет функцию."""
+    d, L, r = 8, 2, 2
+    p = perturbed(rng, 4, d, layers=L, form="shared", rank=r, pos="rel")
+    U, V, R = (rng.standard_normal((d, r)) for _ in range(3))
+    q, _ = sa.transport_to_bases(p, U, V, R, rng.standard_normal((r, d)), rng)
+    X = rng.integers(0, 4, (3, 8))
+    a = {k: v for k, v in p.items() if k != "pos"}
+    b = {k: v for k, v in q.items() if k != "pos"}
+    assert np.abs(sa.predict(a, X, layers=L, pos="abs") - sa.predict(b, X, layers=L, pos="abs")).max() > 1e-3

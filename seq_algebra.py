@@ -271,3 +271,44 @@ def network_jacobians(p, x, *, layers, pos="fade"):
         out.append(np.eye(T * d) + J.reshape(T * d, T * d))
         att.append(a)
     return np.array(out), np.array(att)
+
+
+# --- замена координат состояния -------------------------------------------------------------------
+
+def _orth(A):
+    return np.linalg.qr(A)[0]
+
+
+def _complement(A):
+    Qf = np.linalg.qr(A, mode="complete")[0]
+    return Qf[:, A.shape[1]:]
+
+
+def transport_to_bases(p, U, V, R, Lt, rng=None):
+    """Сеть с общими базисами p переводится на заданные базисы U, V, R, Lt заменой x -> G x.
+    H = G^{-T} ищется из линейных условий H span U* = span U, H span V* = span V,
+    H span L* = span L, H (span R*)^perp = (span R)^perp (равносильно G span R* = span R).
+    Возвращает (новые параметры, число обусловленности G). Позиционный режим abs не допускается:
+    фиксированная синусоида в состоянии не переносится."""
+    assert "pos" in p, "в режиме abs замена координат меняет функцию"
+    rng = np.random.default_rng(0) if rng is None else rng
+    d = p["phi"].shape[1]
+    src_ = [p["U"][0], p["V"][0], p["Lt"][0].T]
+    dst = [U, V, Lt.T]
+    blocks = []
+    for S, Dd in zip(src_, dst):                              # (I - P_D) H S = 0
+        A = np.eye(d) - _orth(Dd) @ _orth(Dd).T
+        blocks.append(np.kron(_orth(S).T, A))
+    blocks.append(np.kron(_complement(_orth(p["R"][0])).T, _orth(R).T))   # R^T H R*^perp = 0
+    C = np.vstack(blocks)
+    _, s, Vt = np.linalg.svd(C)
+    null = Vt[np.sum(s > 1e-9 * s[0]):]
+    H = (rng.standard_normal(len(null)) @ null).reshape(d, d, order="F")
+    G = np.linalg.inv(H).T
+    Gi = np.linalg.inv(G)
+    pinv = np.linalg.pinv
+    M, W = matrices(p)
+    Mn, Wn = H @ M @ H.T, G @ W @ Gi
+    q = {**p, "phi": p["phi"] @ G.T, "Q": p["Q"] @ Gi, "U": U[None], "V": V[None], "R": R[None], "Lt": Lt[None],
+         "C": pinv(U) @ Mn @ pinv(V).T, "K": pinv(R) @ Wn @ pinv(Lt)}
+    return q, float(np.linalg.cond(G))

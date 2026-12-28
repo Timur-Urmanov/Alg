@@ -39,12 +39,12 @@ def nll(P, X):
     return float(-np.log(np.take_along_axis(P[:, :-1], X[:, 1:, None], 2)).mean())
 
 
-def fit(X, Xv, seed, *, layers, form="full", pos="fade", lrs=LRS, prefix=False):
+def fit(X, Xv, seed, *, layers, form="full", pos="fade", lrs=LRS, prefix=False, rank=8):
     """Шаг обучения выбирается по проверочной выборке."""
     best = None
     for lr in lrs:
         rng = np.random.default_rng([85, seed])
-        p = sa.train(sa.init(Q, D, rng, layers=layers, form=form, pos=pos), X, rng, layers=layers, pos=pos,
+        p = sa.train(sa.init(Q, D, rng, layers=layers, form=form, pos=pos, rank=rank), X, rng, layers=layers, pos=pos,
                      lr=lr, freeze=sa.frozen(form), prefix=prefix)
         v = nll(sa.predict(p, Xv, layers=layers, pos=pos, prefix=prefix), Xv)
         if best is None or v < best[1]:
@@ -141,6 +141,41 @@ def causal_task(a):
 
 def causal():
     dump("q4_causal", pmap(causal_task, [(k, pr, s) for pr in (True, False) for k in TASKS for s in range(4)]))
+
+
+# --- E6: почему случайные базисы не хуже обученных ---------------------------------------------------
+
+RANK_JOBS = [(k, f, pos, r, s) for r in (4, 8) for pos in ("fade", "abs") for f in ("shared", "random")
+             for k in TASKS for s in range(SEEDS) if not (r == 8 and pos == "fade")]
+
+
+def rank_task(a):
+    kind, form, pos, rank, seed = a
+    _, ((X, _), (Xv, _), (Xt, Ft)), _ = data(kind, seed)
+    p, _, lr = fit(X, Xv, seed, layers=L, form=form, pos=pos, rank=rank)
+    return dict(kind=kind, form=form, pos=pos, rank=rank, seed=seed, lr=lr,
+                R=kl_ratio(sa.predict(p, Xt, layers=L, pos=pos), Xt, Ft, unigram(X, Q)))
+
+
+def rank(part=None):
+    todo = RANK_JOBS if part is None else RANK_JOBS[int(part)::3]
+    dump("q6_rank" + ("" if part is None else f"_{part}"), pmap(rank_task, todo))
+
+
+def transport_task(a):
+    """Обученная сеть с общими базисами переносится на случайные базисы формы random того же зерна."""
+    kind, seed = a
+    _, ((X, _), (Xv, _), (Xt, _)), _ = data(kind, seed)
+    p, _, _ = fit(X, Xv, seed, layers=L, form="shared")
+    r = sa.init(Q, D, np.random.default_rng([85, seed]), layers=L, form="random")
+    p64 = {k: v.astype(float) for k, v in p.items()}
+    q, cond = sa.transport_to_bases(p64, *(r[k][0].astype(float) for k in ("U", "V", "R", "Lt")))
+    diff = float(np.abs(sa.predict(q, Xt, layers=L) - sa.predict(p64, Xt, layers=L)).max())
+    return dict(kind=kind, seed=seed, diff=diff, cond=cond)
+
+
+def transport():
+    dump("q6_transport", pmap(transport_task, [(k, s) for k in TASKS for s in range(4)]))
 
 
 # --- сводка ------------------------------------------------------------------------------------------
