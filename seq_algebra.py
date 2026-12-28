@@ -284,10 +284,12 @@ def _complement(A):
     return Qf[:, A.shape[1]:]
 
 
-def transport_to_bases(p, U, V, R, Lt, rng=None):
+def transport_to_bases(p, U, V, R, Lt, rng=None, steps=400):
     """Сеть с общими базисами p переводится на заданные базисы U, V, R, Lt заменой x -> G x.
     H = G^{-T} ищется из линейных условий H span U* = span U, H span V* = span V,
     H span L* = span L, H (span R*)^perp = (span R)^perp (равносильно G span R* = span R).
+    Решений много (пространство размерности (d - 2r)^2 в общем положении); берётся случайное и затем
+    уменьшается log cond(H) спуском по коэффициентам (steps = 0 — оставить случайное).
     Возвращает (новые параметры, число обусловленности G). Позиционный режим abs не допускается:
     фиксированная синусоида в состоянии не переносится."""
     assert "pos" in p, "в режиме abs замена координат меняет функцию"
@@ -303,7 +305,14 @@ def transport_to_bases(p, U, V, R, Lt, rng=None):
     C = np.vstack(blocks)
     _, s, Vt = np.linalg.svd(C)
     null = Vt[np.sum(s > 1e-9 * s[0]):]
-    H = (rng.standard_normal(len(null)) @ null).reshape(d, d, order="F")
+    shape = lambda c: (c @ null).reshape(d, d, order="F")
+    c = rng.standard_normal(len(null))
+    for _ in range(steps):
+        u, s, vt = np.linalg.svd(shape(c))
+        gH = np.outer(u[:, 0], vt[0]) / s[0] - np.outer(u[:, -1], vt[-1]) / s[-1]
+        g = null @ gH.reshape(-1, order="F")
+        c = c - 0.05 * np.linalg.norm(c) * g / (np.linalg.norm(g) + 1e-300)
+    H = shape(c)
     G = np.linalg.inv(H).T
     Gi = np.linalg.inv(G)
     pinv = np.linalg.pinv

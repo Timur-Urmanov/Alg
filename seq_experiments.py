@@ -164,18 +164,18 @@ def rank(part=None):
 
 def transport_task(a):
     """Обученная сеть с общими базисами переносится на случайные базисы формы random того же зерна."""
-    kind, seed = a
+    kind, seed, rank = (*a, 8)[:3]
     _, ((X, _), (Xv, _), (Xt, _)), _ = data(kind, seed)
-    p, _, _ = fit(X, Xv, seed, layers=L, form="shared")
-    r = sa.init(Q, D, np.random.default_rng([85, seed]), layers=L, form="random")
+    p, _, _ = fit(X, Xv, seed, layers=L, form="shared", rank=rank)
+    r = sa.init(Q, D, np.random.default_rng([85, seed]), layers=L, form="random", rank=rank)
     p64 = {k: v.astype(float) for k, v in p.items()}
     q, cond = sa.transport_to_bases(p64, *(r[k][0].astype(float) for k in ("U", "V", "R", "Lt")))
     diff = float(np.abs(sa.predict(q, Xt, layers=L) - sa.predict(p64, Xt, layers=L)).max())
-    return dict(kind=kind, seed=seed, diff=diff, cond=cond)
+    return dict(kind=kind, seed=seed, rank=rank, diff=diff, cond=cond)
 
 
 def transport():
-    dump("q6_transport", pmap(transport_task, [(k, s) for k in TASKS for s in range(4)]))
+    dump("q6_transport", pmap(transport_task, [(k, s, r) for r in (4, 8) for k in TASKS for s in range(4)]))
 
 
 def rank_verdict():
