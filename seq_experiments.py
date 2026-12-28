@@ -178,6 +178,39 @@ def transport():
     dump("q6_transport", pmap(transport_task, [(k, s) for k in TASKS for s in range(4)]))
 
 
+def rank_verdict():
+    """Сводка E6: части q6_rank_{0,1,2} (если есть) объединяются с E2 (ранг 8, спад)."""
+    import os
+    parts = [f"q6_rank_{i}" for i in range(3) if os.path.exists(f"results/q6_rank_{i}.json")]
+    if parts:
+        rows = sum((read(x) for x in parts), [])
+        rows += [dict(x, rank=8) for x in read("q2_forms") if x["form"] in ("shared", "random") and x["pos"] == "fade"]
+        dump("q6_rank", [{k: x[k] for k in ("kind", "form", "pos", "rank", "seed", "lr", "R")} for x in rows])
+        for x in parts:
+            os.remove(f"results/{x}.json")
+    rows, out = read("q6_rank"), {}
+    for k in TASKS:
+        for r in (4, 8):
+            g = lambda f, pos: pick(rows, kind=k, form=f, pos=pos, rank=r)
+            out[f"{k}/r{r}"] = dict(
+                shared_fade=float(np.median(g("shared", "fade"))), random_fade=float(np.median(g("random", "fade"))),
+                shared_abs=float(np.median(g("shared", "abs"))), random_abs=float(np.median(g("random", "abs"))),
+                S1=ratio(g("random", "fade"), g("shared", "fade")), S2=ratio(g("random", "abs"), g("shared", "abs")),
+                S3=ratio(g("random", "abs") / g("shared", "abs"), g("random", "fade") / g("shared", "fade")))
+    T = read("q6_transport")
+    c, df = np.array([x["cond"] for x in T]), np.array([x["diff"] for x in T])
+    out["T1"] = dict(max_diff=float(df.max()), passed=int(np.sum(df <= 1e-8)), n=len(T), cond=stat(c),
+                     corr_log=float(np.corrcoef(np.log(c), np.log(df))[0, 1]))
+    with open("results/q6_verdict.json", "w") as fh:
+        json.dump(out, fh, indent=1)
+    return out
+
+
+def rank_all():
+    for i in range(3):
+        rank(i)
+
+
 # --- сводка ------------------------------------------------------------------------------------------
 
 def dump(name, rows):
