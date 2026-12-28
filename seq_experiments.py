@@ -228,7 +228,7 @@ def plot(out, A):
             y += [o["L"][f"{f}/{pos}"][str(t)]["median"] for t in LONG]
             ax[1].plot((T,) + LONG, y, ls + "os"[j], color=c, ms=5, label=name if j == 0 else None)
     ax[1].set(xscale="log", yscale="log", xlabel="длина при проверке (обучение: 16)",
-              ylabel="R на позициях после 16", title="Перенос на большую длину (кружки sum2, квадраты gen2)")
+              ylabel="R: при 16 — все позиции, дальше — после 16-й", title="Перенос на большую длину (кружки sum2, квадраты gen2)")
     ax[1].set_xticks((T,) + LONG, (T,) + LONG)
     ax[1].minorticks_off()
     ax[1].legend(fontsize=8)
