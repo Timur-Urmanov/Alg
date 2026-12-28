@@ -187,7 +187,9 @@ def verdict():
         a.set(xscale="log", xlabel=f"параметров блоков (полных: {K * N * N})")
         a.set_xticks(BUDGETS, BUDGETS)
         a.minorticks_off()
-        a.legend(fontsize=8.5, loc="lower right")
+    ax[1].legend(fontsize=8.5, loc="lower right")
+    ref = [(h, l) for h, l in zip(*ax[2].get_legend_handles_labels()) if l in ("полные Bᵢ", "без блоков")]
+    ax[2].legend(*zip(*ref), fontsize=8.5, loc="center right")
     ax[0].set_ylabel("точность на тесте, %")
     save("m3_verdict", fig, out)
 
