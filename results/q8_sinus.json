@@ -1,0 +1,434 @@
+[
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 8,
+  "lr": 0.02,
+  "R": 0.25547360428620475
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 9,
+  "lr": 0.02,
+  "R": 0.5094258274310149
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 10,
+  "lr": 0.02,
+  "R": 0.5225407371153042
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 11,
+  "lr": 0.02,
+  "R": 0.3856982687974918
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 12,
+  "lr": 0.02,
+  "R": 0.4013118909164089
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 13,
+  "lr": 0.04,
+  "R": 0.43896756875920256
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 14,
+  "lr": 0.02,
+  "R": 0.3383666424630822
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 15,
+  "lr": 0.02,
+  "R": 0.4607088140131128
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 16,
+  "lr": 0.02,
+  "R": 0.46181801474269174
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 17,
+  "lr": 0.04,
+  "R": 0.4397323411312145
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 18,
+  "lr": 0.02,
+  "R": 0.4299858565757084
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 19,
+  "lr": 0.04,
+  "R": 0.4482405671732656
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 20,
+  "lr": 0.04,
+  "R": 0.3665228811683757
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 21,
+  "lr": 0.02,
+  "R": 0.2631158706254637
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 22,
+  "lr": 0.04,
+  "R": 0.35380409274300273
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 23,
+  "lr": 0.04,
+  "R": 0.48463068775991625
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 24,
+  "lr": 0.04,
+  "R": 0.45530567265384914
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 25,
+  "lr": 0.02,
+  "R": 0.3294556864247439
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 26,
+  "lr": 0.02,
+  "R": 0.4078229075433784
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 27,
+  "lr": 0.04,
+  "R": 0.5267504342653498
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 28,
+  "lr": 0.04,
+  "R": 0.42580303735257685
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 29,
+  "lr": 0.02,
+  "R": 0.41165956260991743
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 30,
+  "lr": 0.04,
+  "R": 0.4476689961381419
+ },
+ {
+  "kind": "sum2",
+  "form": "shared",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 31,
+  "lr": 0.02,
+  "R": 0.4260632711244428
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 8,
+  "lr": 0.04,
+  "R": 0.7134178625224649
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 9,
+  "lr": 0.04,
+  "R": 0.7100125824717378
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 10,
+  "lr": 0.04,
+  "R": 0.815023105183351
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 11,
+  "lr": 0.04,
+  "R": 0.46681981734396844
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 12,
+  "lr": 0.04,
+  "R": 0.771624133441871
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 13,
+  "lr": 0.04,
+  "R": 0.7664675411079065
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 14,
+  "lr": 0.04,
+  "R": 0.693415910218473
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 15,
+  "lr": 0.04,
+  "R": 0.8300785594622281
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 16,
+  "lr": 0.04,
+  "R": 0.8003247200711783
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 17,
+  "lr": 0.04,
+  "R": 0.8620008154650386
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 18,
+  "lr": 0.04,
+  "R": 0.7363391507807979
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 19,
+  "lr": 0.04,
+  "R": 0.8103150605732656
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 20,
+  "lr": 0.04,
+  "R": 0.6305206180666694
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 21,
+  "lr": 0.04,
+  "R": 0.5777634730821176
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 22,
+  "lr": 0.04,
+  "R": 0.7552651474673662
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 23,
+  "lr": 0.04,
+  "R": 0.8035146282908914
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 24,
+  "lr": 0.04,
+  "R": 0.8098120651060395
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 25,
+  "lr": 0.04,
+  "R": 0.6901080256700628
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 26,
+  "lr": 0.04,
+  "R": 0.8224058745342837
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 27,
+  "lr": 0.04,
+  "R": 0.7086517571328405
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 28,
+  "lr": 0.04,
+  "R": 0.8032973053598762
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 29,
+  "lr": 0.04,
+  "R": 0.7364339737148345
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 30,
+  "lr": 0.04,
+  "R": 0.7048018644543145
+ },
+ {
+  "kind": "sum2",
+  "form": "random",
+  "pos": "abs",
+  "rank": 4,
+  "seed": 31,
+  "lr": 0.04,
+  "R": 0.8192926725090717
+ }
+]

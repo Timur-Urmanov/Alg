@@ -271,6 +271,37 @@ def sinus_verdict():
     return out
 
 
+def warm_plot():
+    rows, A = read("q7_warm"), read("q8_sinus")
+    g = lambda k: np.array([x["R"][k] for x in rows])
+    fig, ax = plt.subplots(1, 2, figsize=(13, 4.8))
+    jit = np.linspace(-0.13, 0.13, len(rows))
+    sets = [("синусоида\nв состоянии", pick(A, form="random") / pick(A, form="shared"), ORANGE),
+            ("лаг + спад", g("R") / g("S"), BLUE)]
+    for i, (_, y, c) in enumerate(sets):
+        ax[0].plot(i + jit, y, "o", ms=5, color=c, alpha=0.6, mew=0)
+        ax[0].plot([i - 0.22, i + 0.22], [np.median(y)] * 2, color=INK, lw=2.5)
+        ax[0].annotate(f"{np.median(y):.2f}", (i + 0.25, np.median(y)), va="center", color=INK)
+    ax[0].axhline(1, color=MUTED, lw=1, ls="--")
+    ax[0].set_xticks(range(2), [s[0] for s in sets])
+    ax[0].set(xlim=(-0.5, 1.6), yscale="log", ylabel="R случайных / R обученных базисов",
+              title="Разрыв с обычного старта, 24 новых зерна")
+    ax[0].set_yticks([0.7, 1, 1.5, 2, 3], ["0.7", "1", "1.5", "2", "3"])
+    names = [("S", "обученные\n600 шагов"), ("R", "случайные\n600 шагов"), ("S+", "обученные\n+600"),
+             ("SF+", "обученные\nзаморозка\n+600"), ("W+", "перенос\nна случайные\n+600"),
+             ("R+", "случайные\n+600"), ("RU+", "случайные\nразморозка\n+600")]
+    for i, (k, _) in enumerate(names):
+        c = BLUE if k in ("S", "S+", "SF+") else ORANGE if k == "W+" else AQUA
+        ax[1].plot(i + jit, g(k), "o", ms=4, color=c, alpha=0.6, mew=0)
+        ax[1].plot([i - 0.25, i + 0.25], [np.median(g(k))] * 2, color=INK, lw=2.5)
+    ax[1].set_xticks(range(len(names)), [n for _, n in names], fontsize=8)
+    ax[1].set(ylim=(0, None), ylabel="R (меньше — лучше)", title="Продолжение обучения, лаг + спад")
+    for a in ax:
+        a.grid(axis="x", visible=False)
+        a.minorticks_off()
+    save("q7_warm", fig, read("q7_warm"))
+
+
 def warm_verdict():
     rows = read("q7_warm")
     g = lambda k: np.array([x["R"][k] for x in rows])
