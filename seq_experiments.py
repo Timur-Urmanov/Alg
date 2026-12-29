@@ -251,6 +251,26 @@ def warm():
     dump("q7_warm", pmap(warm_task, list(WARM_SEEDS)))
 
 
+def sinus():
+    """E8: режим abs на тех же новых зёрнах."""
+    dump("q8_sinus", pmap(rank_task, [("sum2", f, "abs", 4, s) for f in ("shared", "random") for s in WARM_SEEDS]))
+
+
+def sinus_verdict():
+    A, F = read("q8_sinus"), read("q7_warm")
+    ab = [pick(A, form=f) for f in ("random", "shared")]
+    fd = [np.array([x["R"][k] for x in F]) for k in ("R", "S")]
+    old = [x for x in read("q6_rank") if x["kind"] == "sum2" and x["rank"] == 4 and x["pos"] == "fade"]
+    pool = np.concatenate([fd[0] / fd[1], pick(old, form="random") / pick(old, form="shared")])
+    boot = np.median(np.random.default_rng(0).choice(pool, (10000, len(pool))), axis=1)
+    out = dict(R_abs=dict(random=stat(ab[0]), shared=stat(ab[1])), A1=ratio(*ab),
+               A2=ratio(ab[0] / ab[1], fd[0] / fd[1]),
+               fade_pooled_32=stat(pool) | dict(ci95=np.quantile(boot, [.025, .975]).tolist(), above1=int(np.sum(pool > 1))))
+    with open("results/q8_verdict.json", "w") as fh:
+        json.dump(out, fh, indent=1)
+    return out
+
+
 def warm_verdict():
     rows = read("q7_warm")
     g = lambda k: np.array([x["R"][k] for x in rows])
