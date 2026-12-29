@@ -302,6 +302,33 @@ def warm_plot():
     save("q7_warm", fig, read("q7_warm"))
 
 
+REP_JOBS = [(k, f, "fade", 8, s) for k in TASKS for f in ("full", "shared", "random") for s in WARM_SEEDS]
+
+
+def replicate(part):
+    dump(f"q9_rep_{part}", pmap(rank_task, REP_JOBS[int(part)::4]))
+
+
+def replicate_verdict():
+    import os
+    parts = [f"q9_rep_{i}" for i in range(4)]
+    if all(os.path.exists(f"results/{x}.json") for x in parts):
+        dump("q9_rep", sum((read(x) for x in parts), []))
+        for x in parts:
+            os.remove(f"results/{x}.json")
+    rows, out = read("q9_rep"), {}
+    for k in TASKS:
+        g = lambda f: pick(rows, kind=k, form=f)
+        out[k] = {f: stat(g(f)) for f in ("full", "shared", "random")}
+        out[k]["F2r_random_over_shared"] = ratio(g("random"), g("shared"))
+        out[k]["F3r_shared_over_full"] = ratio(g("shared"), g("full"))
+        out[k]["random_over_full"] = ratio(g("random"), g("full"))
+    out["lr"] = {str(lr): sum(x["lr"] == lr for x in rows) for lr in LRS}
+    with open("results/q9_verdict.json", "w") as fh:
+        json.dump(out, fh, indent=1)
+    return out
+
+
 def warm_verdict():
     rows = read("q7_warm")
     g = lambda k: np.array([x["R"][k] for x in rows])
