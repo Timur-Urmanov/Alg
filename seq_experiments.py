@@ -211,6 +211,62 @@ def rank_all():
         rank(i)
 
 
+# --- E7: старт случайных базисов из перенесённой сети -------------------------------------------------
+
+WARM_SEEDS = range(8, 32)
+
+
+def resume(p, X, Xv, seed, freeze, steps=600):
+    """Продолжение обучения с точки p; шаг выбирается по проверочной выборке."""
+    best = None
+    for lr in LRS:
+        q = sa.train({k: v.astype(np.float32) for k, v in p.items()}, X, np.random.default_rng([86, seed]),
+                     layers=L, lr=lr, freeze=freeze, steps=steps)
+        v = nll(sa.predict(q, Xv, layers=L), Xv)
+        if best is None or v < best[1]:
+            best = (q, v, lr)
+    return best[0], best[2]
+
+
+def warm_task(seed, kind="sum2", rank=4, steps=600):
+    _, ((X, _), (Xv, _), (Xt, Ft)), _ = data(kind, seed)
+    S, _, _ = fit(X, Xv, seed, layers=L, form="shared", rank=rank)
+    Rn, _, _ = fit(X, Xv, seed, layers=L, form="random", rank=rank)
+    p64 = {k: v.astype(float) for k, v in S.items()}
+    W, cond = sa.transport_to_bases(p64, *(Rn[k][0].astype(float) for k in sa.BASES))
+    scale = np.linalg.norm(p64["phi"]) / np.linalg.norm(W["phi"])     # G -> scale * G: норма Phi как до переноса
+    W = {**W, "phi": W["phi"] * scale, "Q": W["Q"] / scale, "C": W["C"] / scale**2}
+    start = {"S": S, "SF": S, "W": W, "R": Rn, "RU": Rn}
+    out = {"S": S, "R": Rn, "W": {k: v.astype(np.float32) for k, v in W.items()}}
+    lr = {}
+    for k, p in start.items():
+        out[k + "+"], lr[k + "+"] = resume(p, X, Xv, seed, () if k in ("S", "RU") else sa.BASES, steps)
+    base, P = unigram(X, Q), {k: sa.predict(p, Xt, layers=L) for k, p in out.items()}
+    return dict(seed=seed, cond=cond, lr=lr, R={k: kl_ratio(v, Xt, Ft, base) for k, v in P.items()},
+                train={k: nll(sa.predict(p, X, layers=L), X) for k, p in out.items()},
+                moved={k: float(src.kl(P["S"], P[k])[:, 1:].mean()) for k in ("S+", "SF+", "W", "W+")})
+
+
+def warm():
+    dump("q7_warm", pmap(warm_task, list(WARM_SEEDS)))
+
+
+def warm_verdict():
+    rows = read("q7_warm")
+    g = lambda k: np.array([x["R"][k] for x in rows])
+    t = lambda k: np.array([x["train"][k] for x in rows])
+    out = {"R": {k: stat(g(k)) for k in rows[0]["R"]}, "train_nll": {k: stat(t(k)) for k in rows[0]["train"]},
+           "moved": {k: stat([x["moved"][k] for x in rows]) for k in rows[0]["moved"]},
+           "cond": stat([x["cond"] for x in rows])}
+    for name, a, b in (("G0", "R", "S"), ("W1", "W+", "S"), ("W2", "W+", "R+"), ("W3", "W+", "S+"),
+                       ("F", "SF+", "S+"), ("C", "W+", "SF+"), ("U", "RU+", "R+"), ("extra_R", "R+", "R"),
+                       ("RU_over_S", "RU+", "S+"), ("extra_S", "S+", "S")):
+        out[name] = ratio(g(a), g(b)) | {"pair": f"{a} / {b}"}
+    with open("results/q7_verdict.json", "w") as fh:
+        json.dump(out, fh, indent=1)
+    return out
+
+
 # --- сводка ------------------------------------------------------------------------------------------
 
 def dump(name, rows):
