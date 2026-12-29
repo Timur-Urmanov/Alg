@@ -274,3 +274,63 @@ def test_fixed_state_vector_breaks_coordinate_change(rng):
     a = {k: v for k, v in p.items() if k != "pos"}
     b = {k: v for k, v in q.items() if k != "pos"}
     assert np.abs(sa.predict(a, X, layers=L, pos="abs") - sa.predict(b, X, layers=L, pos="abs")).max() > 1e-3
+
+
+def test_causal_but_length_dependent_does_not_commute():
+    X = np.arange(10.0).reshape(5, 2)
+    F = lambda X: X / len(X)
+    assert not np.allclose(F(X)[:3], F(X[:3]))
+
+
+def test_key_corrections_cancel_only_for_exponential(rng):
+    H, M, W = rng.standard_normal((5, 4)), *rng.standard_normal((2, 4, 4))
+    s, v = H[-1] @ M @ H.T, H @ W.T
+    for f, df, zero in ((np.exp, np.exp, True),
+                        (lambda s: np.log1p(np.exp(s)), lambda s: 1 / (1 + np.exp(-s)), False)):
+        h = f(s) @ v / f(s).sum()
+        assert (np.linalg.norm(df(s) @ (v - h)) < 1e-10) == zero
+
+
+def test_diagonal_block_depends_on_prefix(rng):
+    d, T = 4, 5
+    H, M, W = rng.standard_normal((T, d)), *rng.standard_normal((2, d, d))
+    block = lambda H: sa.layer_jacobian(H, M, W)[0].reshape(T, d, T, d)[-1, :, -1]
+    H2 = H.copy()
+    H2[0] += 1
+    assert abs(np.trace(block(H)) - np.trace(block(H2))) > 1e-3
+
+
+@pytest.mark.parametrize("d,r", [(9, 3), (32, 4), (32, 8)])
+def test_explicit_coordinate_change(rng, d, r):
+    """Построение из предложения 6; U, V, L, R и U', V', L', R'."""
+    A, B = [[rng.standard_normal((d, r)) for _ in range(4)] for _ in range(2)]
+    ker = lambda R: np.linalg.svd(R.T)[2][r:].T[:, :d - 3 * r]
+    S = np.hstack(A[:3] + [ker(A[3])])
+    S2 = np.hstack([B[k] @ np.linalg.solve(B[3].T @ B[k], A[3].T @ A[k]) for k in range(3)] + [ker(B[3])])
+    H = S2 @ np.linalg.inv(S)
+    assert np.linalg.matrix_rank(H) == d
+    np.testing.assert_allclose(B[3].T @ H, A[3].T, atol=1e-6)
+    for k in range(3):
+        Y = H @ A[k]
+        assert np.linalg.norm(Y - B[k] @ np.linalg.lstsq(B[k], Y, rcond=None)[0]) < 1e-6 * np.linalg.norm(Y)
+
+
+def test_one_residual_layer_constraint(rng):
+    """Предложение 7: l(b,c) - l(c,c) = lam (u_b - u_c), lam в [0, 1]."""
+    p = perturbed(rng, 4, 8, layers=1)
+    c0 = lambda z: z - z.mean(-1, keepdims=True)
+    l = lambda *x: c0(np.log(sa.predict(p, np.array([x]), layers=1)[0, -1]))
+    u = c0(p["phi"] @ p["Wv"][0].T @ p["Q"].T)
+    for b in range(4):
+        for c in range(4):
+            if b != c:
+                w, y = u[b] - u[c], l(b, c) - l(c, c)
+                lam = y @ w / (w @ w)
+                assert 0 <= lam <= 1
+                np.testing.assert_allclose(y, lam * w, atol=1e-10)
+
+
+def test_lag_energy_zero_level():
+    """Равные веса: доля лага 1 равна 0.325, а не нулю."""
+    i = np.arange(2, 17)
+    assert abs((1 / i**2).sum() / ((i - 1) / i**2).sum() - 0.325) < 1e-3
